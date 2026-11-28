@@ -258,15 +258,24 @@ public class AereoClientV2 {
     }
 
     public ReservaAereoModel emitir(ReservaAereoModel reservaAerea, Boolean isLink, HttpHeaders portalHeaders) {
+        boolean wooba = "Wooba".equalsIgnoreCase(reservaAerea.getSistema());
+        Integer codgAgenciaInterno = reservaAerea.getAgencia() == null
+                ? null : reservaAerea.getAgencia().getCodgAgencia();
+        if (wooba && (codgAgenciaInterno == null || codgAgenciaInterno <= 0)) {
+            reservaAerea.setMsg("Código interno da agência da reserva não informado ou inválido.");
+            return reservaAerea;
+        }
         Usuario usuarioEmissao = usuarioApi.consultaUsuarioByLogin(reservaAerea.getUsuarioCriacao());
 
         EmitirResponse emitirResponse = null;
         String mensagemEmissao = null;
         try {
+            EmitirRequest pedido = new EmitirRequest(reservaAerea);
+            if (wooba) pedido.getAgencia().setCodgAgenciaInterno(codgAgenciaInterno);
             emitirResponse = postConfirmado(
                     "Aéreo - Emitir",
                     serviceUrl(UrlConfig.URL_CONFIANCA_HUB, "api/aereo/emitir"),
-                    new EmitirRequest(reservaAerea),
+                    pedido,
                     EmitirResponse.class, portalHeaders
             );
         } catch (RuntimeException e) {
@@ -281,10 +290,12 @@ public class AereoClientV2 {
 
         ConsultarLocalizadorResponse consultarLocalizadorResponse;
         try {
+            ConsultarLocalizadorRequest consulta = new ConsultarLocalizadorRequest(reservaAerea);
+            if (wooba) consulta.getAgencia().setCodgAgenciaInterno(codgAgenciaInterno);
             consultarLocalizadorResponse = postConfirmado(
                     "Aéreo - Confirmar Emissão",
                     serviceUrl(UrlConfig.URL_CONFIANCA_HUB, "api/aereo/consultar"),
-                    new ConsultarLocalizadorRequest(reservaAerea),
+                    consulta,
                     ConsultarLocalizadorResponse.class
             );
         } catch (RuntimeException e) {

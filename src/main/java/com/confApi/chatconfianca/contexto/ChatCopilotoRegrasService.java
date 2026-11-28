@@ -149,7 +149,9 @@ public class ChatCopilotoRegrasService {
     private static ConsultarLocalizadorRequest pedido(SessaoChatResponse sessao,PerguntarConfiaRequest req,String pnr) {
         ConsultarLocalizadorRequest p=new ConsultarLocalizadorRequest();p.setSistema("Wooba");p.setLocalizador(pnr);
         var agencia=new com.confApi.aereo.dto.Agencia();
-        agencia.setCodgAgencia(Integer.toString(sessao.getAgencia().getCodgAgencia()));
+        Integer codigoInterno = sessao.getAgencia().getCodgAgencia();
+        agencia.setCodgAgencia(Integer.toString(codigoInterno));
+        agencia.setCodgAgenciaInterno(codigoInterno);
         agencia.setCodgSistemaBackoffice(sessao.getAgencia().getCodgSistemaBackoffice());
         agencia.setNome(sessao.getAgencia().getNomeAgencia());agencia.setUnidade(sessao.getUnidade()==null?null:sessao.getUnidade().getNomeUnidade());p.setAgencia(agencia);
         String erp=sessao.getAgencia().getCodgSistemaBackoffice();

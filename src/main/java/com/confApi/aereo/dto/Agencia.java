@@ -1,10 +1,13 @@
 package com.confApi.aereo.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 
 @Data
 public class Agencia {
     private String codgAgencia;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer codgAgenciaInterno;
     private String login;
     private String senha;
     private String contato;
@@ -28,7 +31,7 @@ public class Agencia {
         this.codgSistemaBackoffice = codgSistemaBackoffice;
     }
 
-    public Agencia(com.confApi.db.confManager.agencia.dto.Agencia agencia) {
+    public Agencia(com.confApi.db.confManager.agencia.dto .Agencia agencia) {
         this.codgAgencia = agencia.getCodgAgencia().toString();
         this.login = agencia.getUsuarioApi();
         this.senha = agencia.getSenhaApi();

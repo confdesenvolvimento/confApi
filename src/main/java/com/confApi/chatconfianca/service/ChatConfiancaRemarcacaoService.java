@@ -1821,11 +1821,17 @@ public class ChatConfiancaRemarcacaoService {
         ConsultarLocalizadorRequest request = new ConsultarLocalizadorRequest();
         request.setSistema("Wooba");
         request.setLocalizador(simulacao.getLocalizador());
+        var agenciaSessao = sessao == null ? null : sessao.getAgencia();
+        Integer codigoInterno = agenciaSessao == null ? null : agenciaSessao.getCodgAgencia();
+        if (codigoInterno == null || codigoInterno <= 0 || !codigoInterno.equals(simulacao.getCodgAgencia())) {
+            throw regra(403, "Usuario nao pertence a agencia da simulacao.");
+        }
         com.confApi.aereo.dto.Agencia agencia = new com.confApi.aereo.dto.Agencia();
-        agencia.setCodgAgencia(simulacao.getCodgAgencia() == null ? null : String.valueOf(simulacao.getCodgAgencia()));
-        agencia.setNome(sessao.getAgencia() == null ? null : sessao.getAgencia().getNomeAgencia());
+        agencia.setCodgAgencia(Integer.toString(codigoInterno));
+        agencia.setCodgAgenciaInterno(codigoInterno);
+        agencia.setNome(agenciaSessao.getNomeAgencia());
         agencia.setUnidade(sessao.getUnidade() == null ? null : sessao.getUnidade().getNomeUnidade());
-        agencia.setCodgSistemaBackoffice(sessao.getAgencia() == null ? null : sessao.getAgencia().getCodgSistemaBackoffice());
+        agencia.setCodgSistemaBackoffice(agenciaSessao.getCodgSistemaBackoffice());
         request.setAgencia(agencia);
 
         IdentificacaoAgenciaModel identificacao = new IdentificacaoAgenciaModel();
