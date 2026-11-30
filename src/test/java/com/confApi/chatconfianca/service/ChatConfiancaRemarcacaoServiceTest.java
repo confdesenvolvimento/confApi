@@ -495,6 +495,7 @@ class ChatConfiancaRemarcacaoServiceTest {
                 ArgumentCaptor.forClass(ConsultarLocalizadorRequest.class);
         verify(aereoClient).carregarReserva(request.capture());
         assertEquals("Wooba", request.getValue().getSistema());
+        assertEquals(AGENCIA_ID, request.getValue().getAgencia().getCodgAgenciaInterno());
     }
 
     @Test

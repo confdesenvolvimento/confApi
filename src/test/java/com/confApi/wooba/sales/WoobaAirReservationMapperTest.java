@@ -12,11 +12,53 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class WoobaAirReservationMapperTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final WoobaAirReservationMapper mapper = new WoobaAirReservationMapper();
+
+    @Test
+    void origemDoPagamentoUsaHeaderAirMesmoQuandoLinkDoPagamentoEhTkt() throws Exception {
+        String mensagem = mensagemPagamentoComHeader("{\"UniqueId\":\"AIR-123\",\"TransactionType\":1}");
+        assertTrue(mensagem.startsWith("WoobaPaymentScope=AIR; "));
+        assertTrue(mensagem.contains("WoobaPaymentId=123"));
+        assertTrue(mensagem.contains("WoobaPaymentUniqueId=TKT-123"));
+    }
+
+    @Test
+    void origemDoPagamentoUsaTipoTktQuandoUniqueIdNaoEstaDisponivel() throws Exception {
+        assertTrue(mensagemPagamentoComHeader("{\"TransactionType\":100}").startsWith("WoobaPaymentScope=TKT; "));
+    }
+
+    @Test
+    void origemDoPagamentoUsaUniqueIdRealQuandoTipoNaoEstaDisponivel() throws Exception {
+        assertTrue(mensagemPagamentoComHeader("{\"UniqueId\":\"TKT-123\"}").startsWith("WoobaPaymentScope=TKT; "));
+    }
+
+    @Test
+    void origemDesconhecidaNaoEhInferidaDoLinkDoPagamento() throws Exception {
+        assertTrue(mensagemPagamentoComHeader("{}").startsWith("WoobaPaymentId=123; "));
+    }
+
+    @Test
+    void origemDoPagamentoRecusaTipoEUniqueIdContraditorios() {
+        assertThrows(IllegalArgumentException.class, () -> mensagemPagamentoComHeader(
+                "{\"UniqueId\":\"TKT-123\",\"TransactionType\":1}"));
+    }
+
+    private String mensagemPagamentoComHeader(String header) throws Exception {
+        JsonNode transaction = objectMapper.readTree("""
+                {"Header":%s,"Context":{},"User":{},"ProductDetail":{"AirReservationDetail":{}},
+                 "Payments":[{"Id":123,"PaymentType":1,"PaymentFormDescription":"Invoice","Amount":100,
+                   "Links":[{"UniqueId":"TKT-123","Ticket":"1234567890123"}]}]}
+                """.formatted(header));
+        WoobaSalesDetailsResponse details = new WoobaSalesDetailsResponse();
+        details.setSuccess(true);
+        details.setTransaction(transaction);
+        return mapper.toReservaAereo(details, null).getRecebimentos().get(0).getMensagem();
+    }
 
     @Test
     void deveMapearStatusReservaPelosTransactionStatesDaWooba() throws Exception {

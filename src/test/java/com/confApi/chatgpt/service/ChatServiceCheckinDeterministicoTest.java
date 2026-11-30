@@ -18,7 +18,9 @@ class ChatServiceCheckinDeterministicoTest {
         CheckinService service = mock(CheckinService.class);
         ChatService chat = spy(new ChatService(null, null, null, null, null, null, service, null, null, null, null, null));
         Checkin72Horas reserva = new Checkin72Horas(); reserva.setStatusReserva(2); reserva.setLocalizadorCompanhia("ABC123");
-        TrechoCheckin voo = new TrechoCheckin(); voo.setData(new Date()); voo.setDe("CGB"); voo.setPara("GRU"); voo.setHora("12:00");
+        TrechoCheckin voo = new TrechoCheckin();
+        voo.setData(Date.from(java.time.LocalDate.now().plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant()));
+        voo.setDe("CGB"); voo.setPara("GRU"); voo.setHora("12:00");
         reserva.setTrechosMultiplaConexao(List.of(voo));
         when(service.findCheckin72HorasEstrito(any())).thenReturn(List.of(reserva));
         ChatResponseDTO result = chat.responderCheckinsProximos(sessao(10L, "ERP-SESSAO"));
@@ -42,5 +44,11 @@ class ChatServiceCheckinDeterministicoTest {
         ChatService chat = new ChatService(null, null, null, null, null, null, service, null, null, null, null, null);
         var result = chat.responderCheckinsProximos(sessao(null, "ERP-SESSAO"));
         assertTrue(result.history().get(0).content().contains("CONSULTA_BLOQUEADA")); verifyNoInteractions(service);
+    }
+
+    @Test void atalhoOperacionalReconheceCheckinsEEmbarquesSemLocalizadorAntigo() {
+        ChatService chat = new ChatService(null, null, null, null, null, null, null, null, null, null, null, null);
+        assertEquals("checkin", chat.identificarKeywordOperacionalDeterministica("Quais são meus próximos check-ins?"));
+        assertEquals("checkin", chat.identificarKeywordOperacionalDeterministica("Meus próximos embarques"));
     }
 }

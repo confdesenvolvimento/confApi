@@ -62,7 +62,7 @@ final class ReservaOmnibeesFalha extends RuntimeException {
             if (resultado == Resultado.OMNIBEES_DETALHES_INDISPONIVEIS) {
                 localizador = textoValido(dados.path("localizador"), LOCALIZADOR);
                 if (localizador == null) return null;
-            } else if (resultado.descartaCriacao && dados.hasNonNull("localizador")) {
+            } else if (resultado.rejeitaLocalizador && dados.hasNonNull("localizador")) {
                 return null;
             }
             return new ReservaOmnibeesFalha(resultado, localizador, textoValido(dados.path("codigoFornecedor"), CODIGO_FORNECEDOR));
@@ -86,18 +86,19 @@ final class ReservaOmnibeesFalha extends RuntimeException {
 
     private enum Resultado {
         OMNIBEES_NAO_ENVIADA("INITIATE", "O envio da confirmação da reserva à Omnibees não foi realizado.", true),
+        OMNIBEES_IGNORE_INCERTO("IGNORE", "A Omnibees ainda não confirmou o descarte da tentativa de reserva. Confira antes de reservar novamente.", true),
         OMNIBEES_COMMIT_RECUSADO("COMMIT", "A Omnibees recusou a confirmação da reserva.", true),
         OMNIBEES_COMMIT_INCERTO("COMMIT", "A Omnibees não confirmou o resultado da reserva. Confira antes de tentar novamente.", false),
         OMNIBEES_DETALHES_INDISPONIVEIS("CONSULTA", "A Omnibees confirmou o localizador. Os detalhes da reserva precisam de conferência.", false);
 
         private final String etapa;
         private final String mensagem;
-        private final boolean descartaCriacao;
+        private final boolean rejeitaLocalizador;
 
-        Resultado(String etapa, String mensagem, boolean descartaCriacao) {
+        Resultado(String etapa, String mensagem, boolean rejeitaLocalizador) {
             this.etapa = etapa;
             this.mensagem = mensagem;
-            this.descartaCriacao = descartaCriacao;
+            this.rejeitaLocalizador = rejeitaLocalizador;
         }
 
         private static Resultado reconhecer(String codigo, String etapa) {

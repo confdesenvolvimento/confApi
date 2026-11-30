@@ -106,6 +106,9 @@ class WoobaAirReservationSyncServiceTest {
     @Test
     void deveCriarReservaSincronizarBilhetePagamentoENotificar() throws Exception {
         ReservaAereo reservaWooba = reservaWooba("ABC123", 3);
+        reservaWooba.setIata("57546020");
+        reservaWooba.setPcc("CGB0G");
+        reservaWooba.setTipoTarifa("CONS");
 
         ReservaAereo reservaDb = reservaDb("ABC123", 3);
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any(CompanhiaAerea.class)))
@@ -123,6 +126,9 @@ class WoobaAirReservationSyncServiceTest {
 
         ArgumentCaptor<ReservaAereo> criacaoCaptor = ArgumentCaptor.forClass(ReservaAereo.class);
         verify(reservaAereoApi).criar(criacaoCaptor.capture());
+        assertEquals("57546020", criacaoCaptor.getValue().getIata());
+        assertEquals("CGB0G", criacaoCaptor.getValue().getPcc());
+        assertEquals("CONS", criacaoCaptor.getValue().getTipoTarifa());
         assertNull(criacaoCaptor.getValue().getRecebimentos());
         assertNull(criacaoCaptor.getValue().getPassageiros().get(0).getBilhetes());
         String passageiroNovoJson = new ObjectMapper()
@@ -164,6 +170,8 @@ class WoobaAirReservationSyncServiceTest {
         assertNotNull(payloadCriacao.getDataCriacao());
         assertNotNull(payloadCriacao.getDataLimiteEmissao());
         assertNull(payloadCriacao.getDataEmissao());
+        assertNull(payloadCriacao.getIata());
+        assertNull(payloadCriacao.getPcc());
         assertNull(payloadCriacao.getRecebimentos());
         assertNull(payloadCriacao.getPassageiros().get(0).getBilhetes());
 
@@ -187,6 +195,7 @@ class WoobaAirReservationSyncServiceTest {
         Recebimento recebimentoDb = recebimento("1234567890", 2);
         recebimentoDb.setCodgRecebimento(88);
         reservaDb.setRecebimentos(List.of(recebimentoDb));
+        when(recebimentoApi.findByReservaAereoParaSincronizacao(999)).thenReturn(List.of(recebimentoDb));
 
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any(CompanhiaAerea.class)))
                 .thenReturn(reservaDb, reservaDb);
@@ -264,6 +273,7 @@ class WoobaAirReservationSyncServiceTest {
         recebimentoDb.setCodgRecebimento(88);
         recebimentoDb.setValrCancelado(0.0);
         reservaDb.setRecebimentos(List.of(recebimentoDb));
+        when(recebimentoApi.findByReservaAereoParaSincronizacao(999)).thenReturn(List.of(recebimentoDb));
 
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any(CompanhiaAerea.class)))
                 .thenReturn(reservaDb, reservaDb);
@@ -336,6 +346,7 @@ class WoobaAirReservationSyncServiceTest {
 
     private ReservaAereo reservaWooba(String localizador, Integer status) {
         ReservaAereo reserva = new ReservaAereo();
+        reserva.setFonte(2);
         reserva.setLocalizador(localizador);
         reserva.setStatus(status);
         reserva.setDataCriacao(new Date());
@@ -400,7 +411,7 @@ class WoobaAirReservationSyncServiceTest {
         recebimento.setStatus(status);
         recebimento.setDataRecebimento(new Date());
         recebimento.setQtdeParcela(1);
-        recebimento.setMensagem("WoobaPaymentType=Customer; WoobaPaymentTicket=" + ticket);
+        recebimento.setMensagem("WoobaPaymentScope=TKT; WoobaPaymentId=PAY-" + ticket + "; WoobaPaymentType=Customer; WoobaPaymentTicket=" + ticket);
         return recebimento;
     }
 }

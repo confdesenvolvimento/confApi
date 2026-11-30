@@ -73,7 +73,7 @@ class HotelPesquisaProgressivaServiceTest {
         assertEquals(429,assertThrows(ResponseStatusException.class,()->service.iniciar("ana",new HotelPesquisaModelFront())).getRawStatusCode());
         service.cancelar("ana",id);assertNotNull(service.iniciar("ana",new HotelPesquisaModelFront()).id());
     }
-    @Test void consultaTodosOsFornecedoresDoCadastroEAguardaOTerceiro() throws Exception {
+    @Test void consultaTodosOsFornecedoresSuportadosDoCadastroEAguardaOTerceiro() throws Exception {
         when(sistemas.findByCodgProduto(2)).thenReturn(List.of(new Sistema("EZLink", "EZ"),
                 new Sistema("Omnibees", "OM"), new Sistema("HotelDO", "DO")));
         when(consulta.pesquisarFornecedor(any(),eq("EZLink"))).thenReturn(hoteis(1));
@@ -98,19 +98,37 @@ class HotelPesquisaProgressivaServiceTest {
         verify(consulta).pesquisarFornecedor(any(),eq("EZLink"));
         verifyNoMoreInteractions(consulta);
     }
-    @Test void ignoraSistemasSemIntegracaoNaPesquisaRapida() throws Exception {
-        when(sistemas.findByCodgProduto(2)).thenReturn(List.of(new Sistema("Interno", "IN"),
-                new Sistema("HotelDO", "DO"), new Sistema("NovoFornecedor", "NF")));
-        when(consulta.pesquisarFornecedor(any(),eq("HotelDO"))).thenReturn(hoteis(1));
-        aguardar(service.iniciar("ana",new HotelPesquisaModelFront()).id(),1,true);
+    @Test void ignoraSistemasInternosESemIntegracaoSemAfetarFornecedoresSuportados() throws Exception {
+        when(sistemas.findByCodgProduto(2)).thenReturn(List.of(new Sistema("Confiança Hotéis", "CH"), new Sistema("Interno", "IN"),
+                new Sistema("EZLink", "EZ"), new Sistema("Omnibees", "OM"), new Sistema("HotelDO", "DO"),
+                new Sistema("NovoFornecedor", "NF")));
+        when(consulta.pesquisarFornecedor(any(),anyString())).thenReturn(hoteis(1));
+        var pagina=aguardar(service.iniciar("ana",new HotelPesquisaModelFront()).id(),3,true);
+        assertTrue(pagina.falhas().isEmpty());
+        verify(consulta).pesquisarFornecedor(any(),eq("EZLink"));
+        verify(consulta).pesquisarFornecedor(any(),eq("Omnibees"));
         verify(consulta).pesquisarFornecedor(any(),eq("HotelDO"));
         verifyNoMoreInteractions(consulta);
     }
-    @Test void cadastroApenasComSistemasSemIntegracaoConcluiSemConsultar() {
-        when(sistemas.findByCodgProduto(2)).thenReturn(List.of(new Sistema("Interno", "IN")));
+    @Test void cadastroSomenteComSistemasSemIntegracaoConcluiSemConsultar() {
+        when(sistemas.findByCodgProduto(2)).thenReturn(List.of(new Sistema("Confiança Hotéis", "CH"), new Sistema("Interno", "IN"),
+                new Sistema("NovoFornecedor", "NF")));
         var pagina=service.iniciar("ana",new HotelPesquisaModelFront());
         assertTrue(pagina.concluida());assertEquals(0,pagina.totalDisponivel());
-        assertTrue(pagina.falhas().isEmpty());verifyNoInteractions(consulta);
+        assertTrue(pagina.hoteis().isEmpty());assertTrue(pagina.falhas().isEmpty());
+        verifyNoInteractions(consulta);
+    }
+    @Test void aceitaFornecedoresSemDistinguirCaixaERemoveEspacosEDuplicatas() throws Exception {
+        when(sistemas.findByCodgProduto(2)).thenReturn(List.of(new Sistema(" ezLINK ", "EZ"),
+                new Sistema(" ezLINK ", "EZ"), new Sistema("OMNIBEES", "OM"), new Sistema("hoteldo", "DO"),
+                new Sistema(" ", "VAZIO"), new Sistema(null, "NULO")));
+        when(consulta.pesquisarFornecedor(any(),anyString())).thenReturn(hoteis(1));
+        var pagina=aguardar(service.iniciar("ana",new HotelPesquisaModelFront()).id(),3,true);
+        assertTrue(pagina.falhas().isEmpty());
+        verify(consulta).pesquisarFornecedor(any(),eq("ezLINK"));
+        verify(consulta).pesquisarFornecedor(any(),eq("OMNIBEES"));
+        verify(consulta).pesquisarFornecedor(any(),eq("hoteldo"));
+        verifyNoMoreInteractions(consulta);
     }
     @Test void cadastroSemFornecedoresConcluiImediatamente() {
         when(sistemas.findByCodgProduto(2)).thenReturn(List.of());

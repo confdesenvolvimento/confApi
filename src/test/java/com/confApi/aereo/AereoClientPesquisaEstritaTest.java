@@ -85,4 +85,41 @@ class AereoClientPesquisaEstritaTest {
                 .thenThrow(new ResourceAccessException("falha teste"));
         assertTrue(client.pesquisarDisponibilidade(request).isEmpty());
     }
+
+    @Test void tarifacaoTimeoutNaoViraDtoVazioENaoExpoeCausa() {
+        when(rest.exchange(anyString(), eq(HttpMethod.POST), any(HttpEntity.class), eq(com.confApi.aereo.dto.TarifarResponse.class)))
+                .thenThrow(new ResourceAccessException("senha-privada", new SocketTimeoutException("token-privado")));
+        var erro = assertThrows(AereoClient.TarifacaoException.class,
+                () -> client.tarifarEstrita(new com.confApi.aereo.dto.TarifarRequest()));
+        assertEquals("TIMEOUT", erro.getCodigo());
+        assertNull(erro.getCause());
+        assertFalse(erro.getMessage().contains("privad"));
+    }
+
+    @Test void tarifacaoHttp503NaoViraFaltaDeDisponibilidade() {
+        when(rest.exchange(anyString(), eq(HttpMethod.POST), any(HttpEntity.class), eq(com.confApi.aereo.dto.TarifarResponse.class)))
+                .thenReturn(ResponseEntity.status(503).build());
+        assertEquals("HTTP_ERRO", assertThrows(AereoClient.TarifacaoException.class,
+                () -> client.tarifarEstrita(new com.confApi.aereo.dto.TarifarRequest())).getCodigo());
+    }
+
+    @Test void tarifacaoSemCorpoPossuiCodigoProprio() {
+        when(rest.exchange(anyString(), eq(HttpMethod.POST), any(HttpEntity.class), eq(com.confApi.aereo.dto.TarifarResponse.class)))
+                .thenReturn(ResponseEntity.noContent().build());
+        assertEquals("RESPOSTA_VAZIA", assertThrows(AereoClient.TarifacaoException.class,
+                () -> client.tarifarEstrita(new com.confApi.aereo.dto.TarifarRequest())).getCodigo());
+    }
+
+    @Test void tarifacaoValidaMantemMesmoObjeto() {
+        var response = new com.confApi.aereo.dto.TarifarResponse();
+        when(rest.exchange(anyString(), eq(HttpMethod.POST), any(HttpEntity.class), eq(com.confApi.aereo.dto.TarifarResponse.class)))
+                .thenReturn(ResponseEntity.ok(response));
+        assertSame(response, client.tarifarEstrita(new com.confApi.aereo.dto.TarifarRequest()));
+    }
+
+    @Test void tarifacaoLegadaMantemFallbackSemAtingirOutrosClientes() {
+        when(rest.exchange(anyString(), eq(HttpMethod.POST), any(HttpEntity.class), eq(com.confApi.aereo.dto.TarifarResponse.class)))
+                .thenReturn(ResponseEntity.noContent().build());
+        assertNotNull(client.tarifar(new com.confApi.aereo.dto.TarifarRequest()));
+    }
 }

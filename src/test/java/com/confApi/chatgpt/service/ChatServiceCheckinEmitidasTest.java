@@ -44,7 +44,8 @@ class ChatServiceCheckinEmitidasTest {
         value.setPassageiro("PASSAGEIRO-TESTE-" + locator);
         value.setLinkCheckin("https://example.invalid/checkin/" + locator);
         TrechoCheckin trecho = new TrechoCheckin();
-        trecho.setData(new Date());
+        trecho.setData(Date.from(java.time.LocalDate.now().plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant()));
+        trecho.setHora("12:00");
         trecho.setStatus(1); // Bilhete/trecho ativo nao torna uma reserva cancelada elegivel.
         value.setTrechosMultiplaConexao(List.of(trecho));
         return value;

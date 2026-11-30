@@ -21,6 +21,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ChatConfiancaReservaAereaServiceTest {
+    @Test
+    void rejeitaRespostaLegadaMaiorQueLimiteAntesDeGerarAcoes() {
+        var itens=java.util.stream.IntStream.rangeClosed(1,11)
+                .mapToObj(i->reserva("ABC"+i,i,true,true,true)).toList();
+        when(manager.getList(ArgumentMatchers.anyString(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<List<ReservaAereaRecenteItem>>>any()))
+                .thenReturn(itens);
+        assertThrows(com.confApi.exception.ServiceIndisponivelException.class,()->service.listarRecentes(321,10));
+        assertTrue(itens.stream().allMatch(r->r.getActions()==null||r.getActions().isEmpty()));
+    }
     private ChatConfiancaManagerClient manager;
     private ChatConfiancaReservaAereaService service;
 

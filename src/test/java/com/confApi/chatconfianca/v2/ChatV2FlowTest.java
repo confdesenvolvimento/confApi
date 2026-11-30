@@ -112,6 +112,8 @@ class ChatV2FlowTest {
         conversation.setMetadadosJson(mapper.writeValueAsString(Map.of("confiaV2",anterior)));
         var r=service.perguntar(request("quero falar com atendente"));
         assertEquals(99L,r.getDepartamentoSugerido().getId());assertNull(conversation.getDepartamentoUnidadeId());
+        assertEquals("FALAR_ATENDENTE",r.getAcaoSolicitada());
+        assertTrue(r.getActions().stream().anyMatch(a -> "FALAR_ATENDENTE".equals(a.code()) && Boolean.TRUE.equals(a.requiresConfirmation())));
         assertEquals("conversa.atendimento_humano",r.getIntencao());
         verify(persistence,never()).encaminharConversaParaAtendente(anyLong(),anyInt(),any(),anyString());
     }

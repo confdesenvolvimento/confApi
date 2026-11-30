@@ -8,6 +8,7 @@ import com.confApi.endPoints.usuario.UsuarioApi;
 import com.confApi.hub.aereo.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.*;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -130,10 +131,23 @@ class AereoEmissaoBilhetePersistenciaTest {
         server.expect(requestTo("http://fixture/hub/api/aereo/consultar")).andRespond(withSuccess("{\"reservas\":"+reservas+"}",MediaType.APPLICATION_JSON));
         assertEquals("SSR FOID",client.emitir(entrada,false).getMsg());server.verify();
     }
+    @ParameterizedTest @NullSource @ValueSource(ints={0,-1})
+    void chaveInternaInvalidaBloqueiaEmissaoEConsultaMesmoComBackOffice(Integer codigoInterno) {
+        entrada.getAgencia().setCodgAgencia(codigoInterno);
+        entrada.getAgencia().setCodgSistemaBackOffice("333");
+
+        assertTrue(client.emitir(entrada, false).getMsg().contains("Código interno da agência"));
+        server.verify();
+    }
+
     private void iniciar(int status,String bilhetes) {
         server.expect(requestTo("http://fixture/hub/api/aereo/emitir"))
-            .andExpect(method(HttpMethod.POST)).andRespond(erroHttp ? withStatus(HttpStatus.INTERNAL_SERVER_ERROR) : withSuccess(retornoEmissao,MediaType.APPLICATION_JSON));
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(jsonPath("$.agencia.codgAgenciaInterno").value(99))
+            .andExpect(jsonPath("$.agencia.codgAgencia").value("99"))
+            .andRespond(erroHttp ? withStatus(HttpStatus.INTERNAL_SERVER_ERROR) : withSuccess(retornoEmissao,MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://fixture/hub/api/aereo/consultar"))
+            .andExpect(jsonPath("$.agencia.codgAgenciaInterno").value(99))
             .andRespond(withSuccess("{\"reservas\":[{\"localizador\":\"ABC123\"}]}",MediaType.APPLICATION_JSON));
         server.expect(requestTo(BASE+"reservaAereo/emitir/77"))
             .andExpect(method(HttpMethod.PUT)).andRespond(withSuccess());
