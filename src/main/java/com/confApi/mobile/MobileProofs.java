@@ -8,16 +8,38 @@ import org.springframework.stereotype.Component;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.*;
 
 /** Verifica a prova do aparelho; apenas a chave publica e hashes chegam ao banco. */
 @Component
 public class MobileProofs {
+    private static final long PREVIOUS_TOLERANCE_SECONDS = 120;
+    private static final long MAX_CLOCK_SKEW_SECONDS = 3600;
+    // Durante a transição, provas aceitas pela versão anterior ainda podem ter um registro curto.
+    // Aguarda a última prova possível dessa versão envelhecer além do novo limite.
+    static final Instant EXPANDED_WINDOW_FROM = Instant.now().plusSeconds(MAX_CLOCK_SKEW_SECONDS + PREVIOUS_TOLERANCE_SECONDS);
+    private static final long REPLAY_RETENTION_SECONDS = 2 * MAX_CLOCK_SKEW_SECONDS + 60;
+
     private final MobileSessionRepository repository;
     private final MobileSettings settings;
+    private final Clock clock;
     public record PublicKeyData(String publicJwk,String thumbprint) {}
-    public MobileProofs(MobileSessionRepository repository,MobileSettings settings){this.repository=repository;this.settings=settings;}
+    @org.springframework.beans.factory.annotation.Autowired
+    public MobileProofs(MobileSessionRepository repository, MobileSettings settings) {
+        this(repository, settings, Clock.systemUTC());
+    }
+
+    MobileProofs(MobileSessionRepository repository, MobileSettings settings, Clock clock) {
+        this.repository = repository;
+        this.settings = settings;
+        this.clock = clock;
+    }
+
+    static long timeToleranceAt(Instant now) {
+        return now.isBefore(EXPANDED_WINDOW_FROM) ? PREVIOUS_TOLERANCE_SECONDS : MAX_CLOCK_SKEW_SECONDS;
+    }
     public PublicKeyData validatedKey(String input) {
         try {
             if(input==null||input.length()>4096)throw invalid();
@@ -30,7 +52,8 @@ public class MobileProofs {
     }
     public void verify(MobileSessionRepository.DurableSession session,String token,String proof,String method,String expectedPublicUri) {
         String replayHash;
-        Instant now=Instant.now();
+        Instant now = clock.instant();
+        long tolerance = timeToleranceAt(now);
         try {
             if(session==null||!MobileSessionRepository.ACTIVE.equals(session.state())||token==null||!token.matches("[A-Za-z0-9_-]{43}")
                 ||proof==null||proof.length()>8192||method==null||!method.matches("[A-Z]{3,10}"))throw invalid();
@@ -42,13 +65,13 @@ public class MobileProofs {
                 ||header.getCriticalParams()!=null||header.getJWK()==null||header.getJWK().isPrivate()||header.getJWKURL()!=null||header.getX509CertURL()!=null
                 ||!same(binding.thumbprint(),header.getJWK().computeThumbprint().toString())||!jwt.verify(new ECDSAVerifier(key)))throw invalid();
             String expected=publicUri(expectedPublicUri);
-            if(claims.getIssueTime()==null||claims.getIssueTime().toInstant().isBefore(now.minusSeconds(60))||claims.getIssueTime().toInstant().isAfter(now.plusSeconds(5))
+            if(claims.getIssueTime()==null||claims.getIssueTime().toInstant().isBefore(now.minusSeconds(tolerance))||claims.getIssueTime().toInstant().isAfter(now.plusSeconds(tolerance))
                 ||!method.equals(claims.getStringClaim("htm"))||!expected.equals(claims.getStringClaim("htu"))||!same(session.nonce(),claims.getStringClaim("nonce"))
                 ||!same(tokenHash(token),claims.getStringClaim("ath"))||claims.getJWTID()==null||!claims.getJWTID().matches("[A-Za-z0-9_-]{16,128}"))throw invalid();
             replayHash=hexHash("confapi:dpop:v1:"+binding.thumbprint()+":"+claims.getJWTID());
         }catch(MobileFailure failure){throw failure;}catch(Exception failure){throw invalid();}
         // Fora do bloco de validacao: indisponibilidade do banco permanece503, nunca401.
-        if(!repository.recordProof(replayHash,now.plusSeconds(120)))throw new MobileFailure(401,"PROVA_REUTILIZADA");
+        if(!repository.recordProof(replayHash,now.plusSeconds(REPLAY_RETENTION_SECONDS)))throw new MobileFailure(401,"PROVA_REUTILIZADA");
     }
     private String publicUri(String input) {
         URI uri=URI.create(input);

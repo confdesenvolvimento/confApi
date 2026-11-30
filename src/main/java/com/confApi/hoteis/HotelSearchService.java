@@ -445,6 +445,10 @@ public class HotelSearchService {
         if (ha == null) {
             return;
         }
+        if ("EZLink".equalsIgnoreCase(ha.getSistema())) {
+            HotelPrazosEzlink.ajustarPesquisa(ha);
+            return;
+        }
 
         Date dataAtual = new Date();
 
@@ -541,7 +545,11 @@ public class HotelSearchService {
                 }
 
                 for (HotelAcomodacao acomodacao : quartoPesquisa.getAcomodacoes()) {
-                    ajustarPrazos(acomodacao);
+                    if ("EZLink".equalsIgnoreCase(hotel.getNomeSistema()) || "5".equals(hotel.getCodigoSistema())) {
+                        HotelPrazosEzlink.ajustarPesquisa(acomodacao);
+                    } else {
+                        ajustarPrazos(acomodacao);
+                    }
                 }
             }
         }

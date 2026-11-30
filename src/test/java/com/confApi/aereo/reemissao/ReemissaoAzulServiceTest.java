@@ -7,8 +7,6 @@ import com.confApi.chatconfianca.dto.model.*;
 import com.confApi.chatconfianca.dto.response.SessaoChatResponse;
 import com.confApi.chatconfianca.service.ChatConfiancaService;
 import com.confApi.db.confManager.aeroporto.AeroportoService;
-import com.confApi.db.confManager.regraAereaAlteracao.RegraAereaAlteracaoManagerService;
-import com.confApi.db.confManager.regraAereaAlteracao.dto.*;
 import com.confApi.hub.limites.LimitesService;
 import com.confApi.exception.RegraDeNegocioException;
 import com.fasterxml.jackson.databind.*;
@@ -16,6 +14,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -26,7 +27,6 @@ class ReemissaoAzulServiceTest {
     final ChatConfiancaService usuarios = mock(ChatConfiancaService.class);
     final AereoClient aereo = mock(AereoClient.class);
     final ReemissaoAzulHubClient hub = mock(ReemissaoAzulHubClient.class);
-    final RegraAereaAlteracaoManagerService regras = mock(RegraAereaAlteracaoManagerService.class);
     final AeroportoService aeroportos = mock(AeroportoService.class);
     final LimitesService limites = mock(LimitesService.class);
     final String base = "reservaAereo/reemissao-azul";
@@ -37,7 +37,7 @@ class ReemissaoAzulServiceTest {
     PesquisaResponse pesquisa;
 
     @BeforeEach void setup() throws Exception {
-        service = new ReemissaoAzulService(manager, usuarios, aereo, hub, regras, aeroportos, limites, mapper);
+        service = new ReemissaoAzulService(manager, usuarios, aereo, hub, aeroportos, limites, mapper);
         SessaoChatResponse sessao = new SessaoChatResponse(); RefUsuario usuario = new RefUsuario(); usuario.setCodgUsuario(2); sessao.setUsuario(usuario);
         RefAgencia agencia = new RefAgencia(); agencia.setCodgAgencia(1); sessao.setAgencia(agencia); RefUnidade unidade = new RefUnidade(); unidade.setCodgUnidade(3); sessao.setUnidade(unidade);
         when(usuarios.montarSessao(2, 1)).thenReturn(sessao);
@@ -51,7 +51,6 @@ class ReemissaoAzulServiceTest {
         when(manager.post(endsWith("/encerrar-sem-efetivacao"), any(), eq(JsonNode.class))).thenReturn(json("{\"encerrada\":true}"));
         when(manager.post(endsWith("/reconciliar"), any(), eq(JsonNode.class))).thenReturn(json("{\"reconciliada\":true}"));
         when(aeroportos.findIatasAeroportosNacionais()).thenReturn(Set.of("VCP", "SDU"));
-        RegraAereaAlteracaoConsultaResponse regra = new RegraAereaAlteracaoConsultaResponse(); regra.setStatus("PERMITIDA"); var detalhe = new RegraAereaAlteracaoRegraResponse(); detalhe.setId(7L); detalhe.setPermiteAlteracao(true); regra.setRegra(detalhe); when(regras.consultar(any())).thenReturn(regra);
         when(hub.executar(eq("consultar"), any())).thenReturn(json("""
           {"status":"CONSULTADA","original":{"localizador":"ABC123","valor":100,"moeda":"BRL","trechos":[
           {"indice":0,"chave":"old","origem":"VCP","destino":"SDU","partida":"%sT10:00:00","chegada":"%sT11:00:00","familia":"Y"},
@@ -83,6 +82,76 @@ class ReemissaoAzulServiceTest {
         ateSelecao();
         acao("confirmar-voos", json("{}")); acao("preparar", json("{\"adicionarServicos\":false}")); acao("cotar", json("{}"));
     }
+    @ParameterizedTest
+    @CsvSource({"503, 503", "403, 502"})
+    void traduzFalhaHttpDoHubAoIniciarSimulacao(int statusHub, int statusApi) throws Exception {
+        var servidor = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        String detalheInterno = "mensagem interna do Hub";
+        servidor.createContext("/api/aereo/reemissao-azul/consultar", troca -> {
+            try (troca) {
+                byte[] corpo = detalheInterno.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                troca.sendResponseHeaders(statusHub, corpo.length);
+                troca.getResponseBody().write(corpo);
+            }
+        });
+        servidor.start();
+        try {
+            var auth = mock(com.confApi.confApp.ConfAppService.class, RETURNS_DEEP_STUBS);
+            when(auth.token().getToken()).thenReturn("token-sintetico-local");
+            var hubLocal = new ReemissaoAzulHubClient(auth, mapper, "http://127.0.0.1:" + servidor.getAddress().getPort());
+            service = new ReemissaoAzulService(manager, usuarios, aereo, hubLocal, aeroportos, limites, mapper);
+
+            var erro = assertThrows(ResponseStatusException.class, () -> service.iniciar(request()));
+            assertEquals(statusApi, erro.getStatus().value());
+            assertFalse(erro.getReason().contains(detalheInterno));
+        } finally {
+            servidor.stop(0);
+        }
+    }
+
+    @Test
+    void simulaAteComparativoPeloHubHttpLocalSemAutorizarOuEnviarReemissao() throws Exception {
+        var servidor = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        final String rota = "/api/aereo/reemissao-azul/";
+        var acoes = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        servidor.createContext(rota, troca -> {
+            try (troca) {
+                String acao = troca.getRequestURI().getPath().substring(rota.length());
+                if (!Set.of("consultar", "preparar", "cotar").contains(acao) || !"POST".equals(troca.getRequestMethod())
+                        || !"Bearer token-sintetico-local".equals(troca.getRequestHeaders().getFirst("Authorization"))) {
+                    troca.sendResponseHeaders(403, -1);
+                    return;
+                }
+                acoes.add(acao);
+                JsonNode resposta = hub.executar(acao, mapper.readTree(troca.getRequestBody()));
+                byte[] corpo = mapper.writeValueAsBytes(resposta);
+                troca.getResponseHeaders().set("Content-Type", "application/json");
+                troca.sendResponseHeaders(200, corpo.length);
+                troca.getResponseBody().write(corpo);
+            }
+        });
+        servidor.start();
+        try {
+            var auth = mock(com.confApi.confApp.ConfAppService.class, RETURNS_DEEP_STUBS);
+            when(auth.token().getToken()).thenReturn("token-sintetico-local");
+            var hubRemoto = new ReemissaoAzulHubClient(auth, mapper, "http://hub.example");
+            assertTrue(assertThrows(IllegalStateException.class, () -> hubRemoto.executar("consultar", json("{}")))
+                    .getMessage().contains("HTTPS"));
+            var hubLocal = new ReemissaoAzulHubClient(auth, mapper, "http://127.0.0.1:" + servidor.getAddress().getPort());
+            service = new ReemissaoAzulService(manager, usuarios, aereo, hubLocal, aeroportos, limites, mapper);
+            ateComparativo();
+            JsonNode comparativo = mapper.readTree(salvo.getDadosJson());
+            assertEquals("COMPARATIVO", comparativo.path("status").asText());
+            assertEquals(List.of("consultar", "preparar", "cotar"), List.copyOf(acoes));
+            assertFalse(comparativo.path("envioFinalRegistrado").asBoolean());
+            assertFalse(comparativo.path("confirmadaAzul").asBoolean());
+            verify(manager, never()).post(endsWith("/solicitar"), any(), any());
+            verify(manager, never()).post(endsWith("/sincronizar"), any(), any());
+        } finally {
+            servidor.stop(0);
+        }
+    }
+
     @Test void fornecedorWoobaComCompanhiaAzulNaoHabilitaReemissaoDireta() { reserva.with("codgSistema").put("nomeSistema", "Wooba"); assertThrows(RegraDeNegocioException.class, this::iniciar); verifyNoInteractions(hub); }
     @Test void vooDaReservaAtualNaoEOferecidoComoNovaOpcao() {
         pesquisa.getTrechos1().get(0).setIdentificacaoDaViagem("old");
@@ -272,34 +341,27 @@ class ReemissaoAzulServiceTest {
         assertEquals(2, rs.path("opcoes").size()); assertEquals(2, rs.path("opcoes").get(1).path("voos").size());
         assertEquals("conexao", rs.path("opcoes").get(1).path("identificacaoDaViagem").asText());
     }
-    @Test void ausenciaDeRegraPermiteContinuarAteCotacaoComAvisoEHistorico() {
-        var pendente = new RegraAereaAlteracaoConsultaResponse(); pendente.setStatus("NAO_ENCONTRADO");
-        pendente.setMensagem("Nao encontrei uma regra compativel."); when(regras.consultar(any())).thenReturn(pendente);
-        ateComparativo(); assertEquals("COMPARATIVO", salvo.getStatus());
-        var politica = json(salvo.getDadosJson()).path("politicas").get(0);
-        assertEquals("PENDENTE_LINK", politica.path("status").asText()); assertTrue(politica.path("pendenteLink").asBoolean());
-        assertFalse(politica.path("regra").has("permiteAlteracao"), "Aviso nao deve inventar uma regra aprovada");
-        var atividades = org.mockito.ArgumentCaptor.forClass(ObjectNode.class);
-        verify(manager, atLeastOnce()).post(endsWith("/atividades"), atividades.capture(), eq(JsonNode.class));
-        assertTrue(atividades.getAllValues().stream().anyMatch(a -> a.path("descricao").asText().contains("link da regra sera disponibilizado")));
-        assertFalse(atividades.getAllValues().stream().anyMatch(a -> a.path("descricao").asText().contains("Politica de alteracao aceita")));
+    @Test void reemissaoAzulAvancaComCotacaoDoFornecedorSemRegraTarifariaLocal() {
+        ObjectNode consulta = (ObjectNode) hub.executar("consultar", json("{}"));
+        ((ObjectNode) consulta.path("original").path("trechos").get(0))
+                .put("familia", "F+").put("classe", "T").put("baseTarifaria", "T60MATBG");
+
+        ateComparativo();
+        ObjectNode comparativo = json(salvo.getDadosJson());
+        assertEquals("COMPARATIVO", salvo.getStatus());
+        assertFalse(comparativo.path("politicaImpedeEfetivacao").asBoolean(true));
+        JsonNode politica = comparativo.path("politicas").get(0);
+        assertEquals("NACIONAL", politica.path("mercado").asText());
+        assertTrue(politica.path("mensagem").asText().contains("Azul"));
+        assertFalse(politica.path("regra").has("permiteAlteracao"));
+
+        ObjectNode pagamento = acao("aprovar", json("{\"aceite\":true}"));
+        assertEquals("PAGAMENTO", pagamento.path("status").asText());
+        assertEquals(0, new java.math.BigDecimal("25.50").compareTo(pagamento.path("valorAprovado").decimalValue()));
         verify(hub, never()).executar(eq("concluir"), any());
-    }
-    @Test void regraAindaNaoHomologadaTambemExibeAvisoDoLinkPendente() {
-        var pendente = new RegraAereaAlteracaoConsultaResponse(); pendente.setStatus("REGRA_NAO_HOMOLOGADA");
-        when(regras.consultar(any())).thenReturn(pendente);
-        assertTrue(iniciar().path("politicas").get(0).path("pendenteLink").asBoolean());
-    }
-    @Test void proibicaoExplicitaDaRegraContinuaSendoRespeitada() {
-        var proibida = new RegraAereaAlteracaoConsultaResponse(); proibida.setStatus("NAO_PERMITIDA"); proibida.setMensagem("Alteracao nao permitida nesta tarifa.");
-        var detalhe = new RegraAereaAlteracaoRegraResponse(); detalhe.setPermiteAlteracao(false); proibida.setRegra(detalhe);
-        when(regras.consultar(any())).thenReturn(proibida);
-        assertThrows(RegraDeNegocioException.class, this::iniciar); assertNull(salvo);
-    }
-    @Test void falhaTecnicaDaConsultaNaoViraRegraPendenteDeLink() {
-        var erro = new RegraAereaAlteracaoConsultaResponse(); erro.setStatus("ERRO_CONSULTA"); erro.setMensagem("Manager indisponivel.");
-        when(regras.consultar(any())).thenReturn(erro);
-        assertThrows(RegraDeNegocioException.class, this::iniciar); assertNull(salvo);
+
+        assertEquals("CONCLUIDA", acao("concluir", pagamentoVisa()).path("status").asText());
+        verify(hub).executar(eq("concluir"), any());
     }
     @Test void simulacaoNaoCriaSolicitacaoNemDependeDeTabelaEGravaAtividadesNoHistorico() {
         ateComparativo(); acao("aprovar", json("{\"aceite\":true}"));
@@ -308,7 +370,7 @@ class ReemissaoAzulServiceTest {
         verify(hub, never()).executar(eq("concluir"), any());
         var atividades = org.mockito.ArgumentCaptor.forClass(ObjectNode.class);
         verify(manager, atLeastOnce()).post(endsWith("/atividades"), atividades.capture(), eq(JsonNode.class));
-        assertTrue(atividades.getAllValues().stream().anyMatch(a -> "TRECHOS".equals(a.path("status").asText()) && a.path("descricao").asText().contains("aceita")));
+        assertTrue(atividades.getAllValues().stream().anyMatch(a -> "TRECHOS".equals(a.path("status").asText()) && a.path("descricao").asText().contains("condicoes da Azul")));
         assertTrue(atividades.getAllValues().stream().noneMatch(a -> a.has("dadosJson") || a.has("pagamento")));
     }
     @Test void ultimaEtapaRegistraSolicitacaoAntesDeEnviarAoFornecedor() {
@@ -325,7 +387,7 @@ class ReemissaoAzulServiceTest {
     }
     @Test void sessaoPerdidaNaoAutorizaRepeticaoDePagamento() {
         ateComparativo(); acao("aprovar", json("{\"aceite\":true}"));
-        var reiniciado = new ReemissaoAzulService(manager, usuarios, aereo, hub, regras, aeroportos, limites, mapper);
+        var reiniciado = new ReemissaoAzulService(manager, usuarios, aereo, hub, aeroportos, limites, mapper);
         assertThrows(RegraDeNegocioException.class, () -> reiniciado.executar(salvo.getId(), "concluir", request()));
         when(manager.get(endsWith("/disponibilidade"), eq(JsonNode.class))).thenReturn(json("{\"disponivel\":false}"));
         ObjectNode acompanhamento = reiniciado.iniciar(request());
@@ -432,6 +494,21 @@ class ReemissaoAzulServiceTest {
         verify(manager, never()).post(endsWith("/sincronizar"), any(), any()); verify(manager, never()).post(endsWith("/solicitar"), any(), any());
         when(hub.executar(eq("conferir"), any())).thenReturn(consultaFornecedor());
         ObjectNode alterada = acao("consultar", json("{}")); assertEquals("POLITICA", alterada.path("status").asText()); assertFalse(alterada.path("confirmadaAzul").asBoolean());
+    }
+    @Test void contextoPersistidoRetomaSincronizacaoDepoisDeReiniciarAConfApi() {
+        String operacao = pendenciaAnterior();
+        when(hub.executar(eq("conferir"), any())).thenReturn(consultaDepoisDaTroca());
+        ObjectNode prova = confirmacaoFornecedor(operacao);
+        when(hub.executar(eq("consultar-resultado"), any())).thenReturn(prova);
+        ObjectNode contexto = json("{\"codgAgencia\":1,\"codgUsuario\":77,\"localizador\":\"ABC123\",\"escolhas\":[]}");
+        contexto.set("confirmacao", prova);
+        when(manager.get(endsWith("/contexto/" + operacao), eq(JsonNode.class))).thenReturn(contexto);
+        assertEquals("CONCLUIDA", iniciar().path("status").asText());
+        var captor = org.mockito.ArgumentCaptor.forClass(ReemissaoAzulRegistro.class);
+        verify(manager).post(endsWith("/sincronizar"), captor.capture(), eq(JsonNode.class));
+        assertEquals(operacao, captor.getValue().getId());
+        assertEquals(77, captor.getValue().getCodgUsuario());
+        verify(hub, never()).executar(eq("concluir"), any());
     }
     @Test void confirmacaoDeOutraReferenciaOuSomenteStatusConfirmedNaoComprovaEstaTentativa() {
         pendenciaAnterior(); when(hub.executar(eq("conferir"), any())).thenReturn(consultaDepoisDaTroca());

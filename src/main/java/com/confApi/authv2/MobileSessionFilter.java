@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;import org.springframework.web.f
   }catch(V2.Failure e){res.setStatus(e.status);res.setContentType("application/json");V2.JSON.writeValue(res.getOutputStream(),Map.of("code","AUTH_V2_"+e.status));}
  }
 
- protected com.fasterxml.jackson.databind.JsonNode introspect(Map<String,String> body){return V2.request(V2.setting("AUTH_V2_MANAGER_URL"),"/internal/v2/sessoes/introspectar","POST",body,V2.token("AUTH_V2_MANAGER_TOKEN_FILE"),null);}
+ protected com.fasterxml.jackson.databind.JsonNode introspect(Map<String,String> body){return V2.request(V2.managerUrl(),"/internal/v2/sessoes/introspectar","POST",body,V2.token("AUTH_V2_MANAGER_TOKEN"),null);}
  static void requireRoute(String method,String path){
   try{var routes=V2.JSON.readTree(V2.setting("AUTH_V2_MOBILE_ROUTES_JSON"));if(routes!=null&&routes.isArray())for(var route:routes){if(method.equals(route.path("method").asText())&&new org.springframework.util.AntPathMatcher().match(route.path("path").asText(),path))return;}}catch(Exception ignored){}
   throw new V2.Failure(403);

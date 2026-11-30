@@ -1,5 +1,7 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.ECDSASigner;
@@ -17,7 +19,7 @@ class MobileSessionPersistenceTest {
     MobilePersistenceFixture f;MobileUpstream upstream;MobileSettings settings;MobileSessions sessions;
     JsonNode publicKey,account,approved;
     @BeforeEach void setup() throws Exception {
-        f=new MobilePersistenceFixture();upstream=mock(MobileUpstream.class);settings=new MobileSettings(MobileUpstream.JSON.createObjectNode());
+        f=new MobilePersistenceFixture();upstream=mock(MobileUpstream.class);settings=new MobileSettings(new MockEnvironment());
         publicKey=MobileUpstream.JSON.readTree(f.key.toPublicJWK().toJSONString());
         account=MobileUpstream.JSON.valueToTree(Map.of("codgUsuario",42,"loginUsuario",login,"status",1,"nomeCompleto","Fixture User","codigoWooba",420,"idToken","fixture-own-key","codgSistemaBackOffice","fixture-backoffice","senha","must-not-leak"));
         approved=MobileUpstream.JSON.valueToTree(Map.of("autorizado",true,"codigoDispositivo",device,"versaoDispositivo",3L,"resetValidacaoId","fixture-reset"));
@@ -143,8 +145,22 @@ class MobileSessionPersistenceTest {
         assertEquals(MobileSessionRepository.REVOKED,f.jdbc.queryForObject("SELECT state FROM ConfiancaManger.autenticacao_sessao",String.class));
         assertEquals(401,assertThrows(MobileFailure.class,()->renew(instance(),issued)).status);
     }
+    @Test void restoresSameActiveIdentityWhenTheReturnedLoginDiffersOnlyByCase() {
+        var issued = active();
+        var uppercase = (com.fasterxml.jackson.databind.node.ObjectNode) account.deepCopy();
+        uppercase.put("loginUsuario", login.toUpperCase(java.util.Locale.ROOT));
+        when(upstream.call("manager", "usuario/findByIdUsuario/42", "GET", null)).thenReturn(uppercase);
+        assertEquals(login, require(instance(), issued).login);
+
+        var unrelated = uppercase.deepCopy();
+        unrelated.put("codgUsuario", 43);
+        when(upstream.call("manager", "usuario/findByIdUsuario/42", "GET", null)).thenReturn(unrelated);
+        var rejected = assertThrows(MobileFailure.class, () -> require(instance(), issued));
+        assertEquals("SESSAO_REVOGADA", rejected.code);
+    }
+
     @Test void restoredSessionDoesNotInheritOtpContactApproval() {
-        var issued=start(false);var initial=require(sessions,issued);final String[] code={null};
+        var issued=start(true);var initial=require(sessions,issued);final String[] code={null};
         doAnswer(call->{code[0]=call.getArgument(2);return null;}).when(upstream).deliver(any(),eq("sms"),anyString());
         sessions.sendCode(initial,"sms");sessions.validateCode(initial,code[0]);assertTrue(initial.contact);assertEquals("fixture-reset",initial.contactResetId);
         sessions.requireActive(initial);assertTrue(initial.persisted);

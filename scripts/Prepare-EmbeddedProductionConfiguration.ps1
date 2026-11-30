@@ -5,32 +5,12 @@ param(
 )
 $ErrorActionPreference='Stop'
 $projectPath=Split-Path $PSScriptRoot -Parent
-$privateMobile=Get-Content -LiteralPath $MobileConfigPath -Raw | ConvertFrom-Json
-foreach($name in @('technicalLogin','technicalPassword','cserviceLogin','cservicePassword','cserviceTokenResponseKey')) {
-    if([string]::IsNullOrWhiteSpace($privateMobile.$name)) { throw "Configuracao privada incompleta: $name" }
+$mobileSource=Get-Item -LiteralPath $MobileConfigPath
+if ($mobileSource.Extension -ne '.properties') { throw 'Use o arquivo privado .properties da ConfApi.' }
+$mobileTarget=Join-Path $projectPath 'src\main\resources\confapi-mobile.properties'
+if ($mobileSource.FullName -ne [IO.Path]::GetFullPath($mobileTarget)) {
+    Copy-Item -LiteralPath $mobileSource.FullName -Destination $mobileTarget -Force
 }
-$productionServices=[ordered]@{
-    manager='https://intranet.confianca.tur.br/confiancamanger4/'
-    hub='https://intranet.confianca.tur.br/SandBox4/'
-    confapi='https://intranet.confianca.tur.br/confApi4/'
-    cache='https://intranet.confianca.tur.br/CacheHotelManger/'
-    cservice='https://codtk2.confianca.tur.br/'
-    email='https://intranet.confianca.tur.br/email/mail/'
-}
-$mobile=[ordered]@{
-    enabled=$true
-    development=$false
-    technicalLogin=$privateMobile.technicalLogin
-    technicalPassword=$privateMobile.technicalPassword
-    cserviceLogin=$privateMobile.cserviceLogin
-    cservicePassword=$privateMobile.cservicePassword
-    cserviceTokenResponseKey=$privateMobile.cserviceTokenResponseKey
-    services=$productionServices
-    productionServices=$productionServices
-    allowedProductionHosts=@('intranet.confianca.tur.br','codtk2.confianca.tur.br','codtk.confianca.tur.br')
-}
-$mobileTarget=Join-Path $projectPath 'src\main\resources\confapi-mobile.json'
-[IO.File]::WriteAllText($mobileTarget,($mobile|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
 
 # Preserve the existing private datasource and cryptographic material, removing
 # local-only switches and any external config imports from the production resource.

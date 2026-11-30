@@ -1,5 +1,6 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
 import org.junit.jupiter.api.*;
 import java.time.Instant;
 import java.sql.*;
@@ -121,7 +122,9 @@ class MobileRenewalRecoveryTest {
     }
     @Test void recoveryIdentifierSurvivesTheActualHttpController() throws Exception {
         var original=b.active();String id=UUID.randomUUID().toString(),token=original.get("refreshToken").toString();
-        var settings=new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of("services",Map.of("confapi","https://fixture.invalid/confApi4/"))));
+
+        var settings = new MobileSettings(
+                new MockEnvironment().withProperty("confianca.mobile.services.confapi", "https://fixture.invalid/confApi4/"));
         var api=new MobileApi(b.sessions,new MobileUpstream(settings),new MobileChatDelegations());
         var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(api).build();
         var body=MobileUpstream.JSON.writeValueAsString(Map.of("refreshToken",token,"renewalId",id));

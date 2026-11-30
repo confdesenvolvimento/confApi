@@ -35,3 +35,9 @@ build/
 ### Patch leftovers ###
 *.rej
 *.orig
+
+# Private resource generated locally for production packaging.
+/src/main/resources/confapi-mobile.json
+/src/main/resources/confapi-mobile.properties
+/tmp/config-audit/
+/tmp/pdfs/

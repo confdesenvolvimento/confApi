@@ -23,6 +23,10 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @Service
 public class AereoService {
@@ -78,7 +82,9 @@ public class AereoService {
                 PassageiroModel pax = new PassageiroModel();
 
                 pax.setNome(paxApi.getNome());
+                pax.setNomeDoMeio(paxApi.getNomeDoMeio());
                 pax.setSobrenome(paxApi.getSobrenome());
+                pax.setIdPassageiro(paxApi.getIdPassageiro());
                 pax.setFaixaEtaria(paxApi.getFaixaEtaria());
 
                 if (paxApi.getDocumento() != null) {
@@ -949,25 +955,14 @@ public class AereoService {
         reservaAerea.setTaxaRAVGeral(0.0);
         reservaAerea.setTaxaRCGeral(0.0);
 
-        for (com.confApi.db.confManager.passageiro.Passageiro passageiroDB : reservaDB.getPassageiros()) {
-            if (passageiroDB == null) {
-                continue;
-            }
-
-            for (PassageiroModel passageiroModel : reservaAerea.getPassageiros()) {
-                if (passageiroModel == null || !isMesmoPassageiroFromDB(passageiroDB, passageiroModel)) {
-                    continue;
-                }
-
-                passageiroModel.setCodgPassageiroDb(passageiroDB.getCodgPassageiro());
-
-                popularContatoPassageiroFromDB(passageiroDB, passageiroModel);
-                popularDocumentoPassageiroFromDB(passageiroDB, passageiroModel);
-                popularSexoPassageiroFromDB(passageiroDB, passageiroModel);
-                popularValoresPassageiroFromDB(passageiroDB, passageiroModel, reservaAerea);
-                popularBilhetesPassageiroFromDB(passageiroDB, passageiroModel);
-            }
-        }
+        vincularPassageiros(reservaDB, reservaAerea.getPassageiros()).forEach((passageiroModel, passageiroDB) -> {
+            passageiroModel.setCodgPassageiroDb(passageiroDB.getCodgPassageiro());
+            popularContatoPassageiroFromDB(passageiroDB, passageiroModel);
+            popularDocumentoPassageiroFromDB(passageiroDB, passageiroModel);
+            popularSexoPassageiroFromDB(passageiroDB, passageiroModel);
+            popularValoresPassageiroFromDB(passageiroDB, passageiroModel, reservaAerea);
+            popularBilhetesPassageiroFromDB(passageiroDB, passageiroModel);
+        });
     }
 
     private void popularContatoPassageiroFromDB(
@@ -1123,16 +1118,62 @@ public class AereoService {
         }
     }
 
-    private boolean isMesmoPassageiroFromDB(
-            com.confApi.db.confManager.passageiro.Passageiro passageiroDB,
-            PassageiroModel passageiroModel
-    ) {
-        return passageiroDB.getNomePassageiro() != null
-                && passageiroDB.getSobrenomePassageiro() != null
-                && passageiroModel.getNome() != null
-                && passageiroModel.getSobrenome() != null
-                && passageiroModel.getNome().equalsIgnoreCase(passageiroDB.getNomePassageiro())
-                && passageiroModel.getSobrenome().equalsIgnoreCase(passageiroDB.getSobrenomePassageiro());
+    static Map<PassageiroModel, com.confApi.db.confManager.passageiro.Passageiro> vincularPassageiros(
+            ReservaAereo reserva, List<PassageiroModel> consultados) {
+        if (reserva.getPassageiros() == null || consultados == null) return Map.of();
+
+        var vinculos = new LinkedHashMap<PassageiroModel, com.confApi.db.confManager.passageiro.Passageiro>();
+        var contagem = new HashMap<Object, Integer>();
+        for (PassageiroModel consultado : consultados) {
+            if (consultado == null) continue;
+            var registrado = vincularPassageiro(reserva.getPassageiros(), consultado);
+            if (registrado != null) {
+                vinculos.put(consultado, registrado);
+                contagem.merge(chavePassageiro(registrado), 1, Integer::sum);
+            }
+        }
+        vinculos.values().removeIf(registrado -> contagem.get(chavePassageiro(registrado)) > 1);
+        return vinculos;
+    }
+
+    private static Object chavePassageiro(com.confApi.db.confManager.passageiro.Passageiro passageiro) {
+        return passageiro.getCodgPassageiro() > 0 ? passageiro.getCodgPassageiro() : passageiro;
+    }
+
+    private static com.confApi.db.confManager.passageiro.Passageiro vincularPassageiro(
+            List<com.confApi.db.confManager.passageiro.Passageiro> registrados, PassageiroModel consultado) {
+        String nome = normalizarNome(consultado.getNome());
+        String sobrenome = normalizarNome(consultado.getSobrenome());
+        if (nome.isEmpty() || sobrenome.isEmpty()) return null;
+
+        String meio = normalizarNome(consultado.getNomeDoMeio());
+        var candidatos = registrados.stream()
+                .filter(registrado -> registrado != null
+                        && nome.equalsIgnoreCase(normalizarNome(registrado.getNomePassageiro()))
+                        && sobrenome.equalsIgnoreCase(normalizarNome(registrado.getSobrenomePassageiro())))
+                .filter(registrado -> {
+                    String meioRegistrado = normalizarNome(registrado.getMeioNomePassageiro());
+                    return meio.isEmpty() || meioRegistrado.isEmpty() || meio.equalsIgnoreCase(meioRegistrado);
+                })
+                .toList();
+        if (!meio.isEmpty()) {
+            var porNomeCompleto = candidatos.stream()
+                    .filter(registrado -> meio.equalsIgnoreCase(normalizarNome(registrado.getMeioNomePassageiro())))
+                    .toList();
+            if (!porNomeCompleto.isEmpty()) candidatos = porNomeCompleto;
+        }
+        String idFornecedor = normalizarNome(consultado.getIdPassageiro());
+        if (!idFornecedor.isEmpty()) {
+            var porId = candidatos.stream()
+                    .filter(registrado -> idFornecedor.equals(normalizarNome(registrado.getIdPassageiroCia())))
+                    .toList();
+            if (!porId.isEmpty()) return porId.size() == 1 ? porId.get(0) : null;
+        }
+        return candidatos.size() == 1 ? candidatos.get(0) : null;
+    }
+
+    private static String normalizarNome(String valor) {
+        return valor == null ? "" : valor.strip().replaceAll("\\s+", " ");
     }
 
     private Date converterPrazoEmissao(String prazoEmissao) {

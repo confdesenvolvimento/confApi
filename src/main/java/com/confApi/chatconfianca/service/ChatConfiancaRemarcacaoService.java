@@ -460,6 +460,11 @@ public class ChatConfiancaRemarcacaoService {
         }
 
         simulacao.setResultadosJson(json(opcoes));
+        removerSelecoesAPartir(simulacao, simulacao.getTrechoIndice());
+        SelecaoPersistida selecaoAtualizada = selecaoPersistida(simulacao);
+        selecaoAtualizada.setFalhasTarifacao(0);
+        selecaoAtualizada.setRecuperacaoTarifacaoNecessaria(false);
+        simulacao.setOfertaSelecionadaJson(json(selecaoAtualizada));
         simulacao.setStatus(AGUARDANDO_OPCAO);
         simulacao = salvar(simulacao);
         RemarcacaoSimulacaoResponse response = respostaBase(simulacao,
@@ -593,6 +598,9 @@ public class ChatConfiancaRemarcacaoService {
             throw regra(400, "Informe o usuario, o voo e a familia tarifaria.");
         }
         SimulacaoRemarcacao simulacao = buscarValidar(id, request.getCodgUsuario());
+        if (selecaoPersistida(simulacao).isRecuperacaoTarifacaoNecessaria()) {
+            throw regra(409, "Refaca a pesquisa de voos antes de tentar calcular novamente.");
+        }
         List<Trecho> opcoes = lerOpcoes(simulacao.getResultadosJson());
         Trecho opcao = item(opcoes, request.getOpcaoIndice(), "Opcao de voo invalida ou expirada.");
         FamiliaPreco familia = item(opcao.getFamilias(), request.getFamiliaIndice(), "Familia tarifaria invalida.");
@@ -648,35 +656,21 @@ public class ChatConfiancaRemarcacaoService {
         try {
             tarifa = aereoClient.tarifarEstrita(pedidoTarifacao);
         } catch (AereoClient.TarifacaoException ex) {
-            simulacao.setStatus(AGUARDANDO_OPCAO);
-            simulacao = salvar(simulacao);
-            RemarcacaoSimulacaoResponse response = respostaBase(simulacao,
-                    "Nao foi possivel consultar a tarifa",
-                    "O servico de tarifacao esta indisponivel no momento. Tente novamente ou refaca a pesquisa.");
-            response.setMotivoBloqueio("FALHA_INTEGRACAO_TARIFACAO");
-            response.setOpcoes(montarOpcoes(opcoes));
-            registrarEvento(simulacao, "REMARCACAO_TARIFACAO_FALHA_INTEGRACAO",
-                    "Falha ao consultar o servico de tarifacao.", json(Map.of("codigo", ex.getCodigo())));
-            registrarCard(simulacao, response);
-            return response;
+            String codigo = Set.of("TIMEOUT", "HTTP_ERRO", "RESPOSTA_VAZIA", "ERRO_INTEGRACAO")
+                    .contains(ex.getCodigo() == null ? "" : ex.getCodigo()) ? ex.getCodigo() : "ERRO_INTEGRACAO";
+            return respostaFalhaTarifacao(simulacao, reserva, codigo, true);
+        } catch (RuntimeException ex) {
+            return respostaFalhaTarifacao(simulacao, reserva, "ERRO_INTEGRACAO", true);
+        }
+        if (tarifa != null && Boolean.TRUE.equals(tarifa.getSessaoExpirada())) {
+            return respostaFalhaTarifacao(simulacao, reserva, "OFERTA_EXPIRADA", false);
         }
         if (tarifa == null || tarifa.getException() != null || tarifa.getPreco() == null) {
-            simulacao.setStatus(AGUARDANDO_OPCAO);
-            simulacao = salvar(simulacao);
-            RemarcacaoSimulacaoResponse response = respostaBase(simulacao,
-                    "Nao foi possivel confirmar essa tarifa",
-                    "A disponibilidade pode ter mudado. Escolha outra opcao ou refaca a pesquisa.");
-            response.setOpcoes(montarOpcoes(opcoes));
-            registrarEvento(simulacao, "REMARCACAO_TARIFACAO_INDISPONIVEL",
-                    "Tarifa selecionada nao pode ser confirmada.", null);
-            registrarCard(simulacao, response);
-            return response;
+            return respostaFalhaTarifacao(simulacao, reserva, "RESPOSTA_INVALIDA", false);
         }
 
         if (!possuiTarifaParaTodos(tarifa.getPreco(), passageirosSelecionados)) {
-            return bloquear(simulacao,
-                    "A companhia nao retornou o valor completo para todos os tipos de passageiro selecionados. "
-                            + "A equipe precisa cotar essa opcao manualmente.");
+            return respostaFalhaTarifacao(simulacao, reserva, "PRECOS_INCOMPLETOS", false);
         }
 
         List<SelecaoTrechoPersistida> selecoesOrdenadas =
@@ -687,15 +681,21 @@ public class ChatConfiancaRemarcacaoService {
         TrechoReserva original = trecho(reserva, indicesObrigatorios.get(0));
         String impedimentoRegra = revalidarRegrasPendentes(simulacao, reserva);
         if (impedimentoRegra != null) return bloquear(simulacao, impedimentoRegra);
-        CalculoPassageiros calculoPassageiros = montarPreviaPassageiros(
-                reserva, original, tarifa.getPreco(), passageirosSelecionados,
-                primeiraSelecao.getOpcaoView(), primeiraSelecao.getFamiliaView(),
-                selecoesOrdenadas, indicesObrigatorios, simulacao);
+        CalculoPassageiros calculoPassageiros;
+        try {
+            calculoPassageiros = montarPreviaPassageiros(
+                    reserva, original, tarifa.getPreco(), passageirosSelecionados,
+                    primeiraSelecao.getOpcaoView(), primeiraSelecao.getFamiliaView(),
+                    selecoesOrdenadas, indicesObrigatorios, simulacao);
+        } catch (DadosTarifacaoException ex) {
+            return respostaFalhaTarifacao(simulacao, reserva, ex.codigo, false);
+        }
         if (!calculoPassageiros.isPermitido()) {
             simulacao.setRegraSnapshotJson(json(calculoPassageiros.getRegras()));
             return bloquear(simulacao, calculoPassageiros.getMotivo());
         }
         RemarcacaoSimulacaoResponse.Previa previa = calculoPassageiros.getPrevia();
+        selecao.setFalhasTarifacao(0);
         simulacao.setOfertaSelecionadaJson(json(selecao));
         simulacao.setCalculoJson(json(previa));
         simulacao.setRegraId(calculoPassageiros.getRegraId());
@@ -721,6 +721,58 @@ public class ChatConfiancaRemarcacaoService {
         dadosEvento.put("companhia", simulacao.getCompanhiaIata());
         registrarEvento(simulacao, "REMARCACAO_PREVIA_GERADA",
                 "Previa de remarcacao gerada para atendimento.", json(dadosEvento));
+        registrarCard(simulacao, response);
+        return response;
+    }
+
+    private RemarcacaoSimulacaoResponse respostaFalhaTarifacao(
+            SimulacaoRemarcacao simulacao, Reserva reserva, String codigo, boolean falhaIntegracao) {
+        SelecaoPersistida selecao = selecaoPersistida(simulacao);
+        selecao.setFalhasTarifacao(selecao.getFalhasTarifacao() + 1);
+        boolean recuperar = selecao.getFalhasTarifacao() >= 3 || "OFERTA_EXPIRADA".equals(codigo);
+        selecao.setRecuperacaoTarifacaoNecessaria(recuperar);
+        if (recuperar) {
+            simulacao.setResultadosJson(null);
+            for (SelecaoTrechoPersistida escolha : selecao.getTrechos()) {
+                escolha.setResultadosPesquisa(null);
+                escolha.setOpcao(null);
+                escolha.setFamilia(null);
+            }
+        }
+        simulacao.setOfertaSelecionadaJson(json(selecao));
+        simulacao.setCalculoJson(null);
+        limparPreferenciaPagamento(simulacao);
+        simulacao.setStatus(recuperar ? AGUARDANDO_CRITERIOS : AGUARDANDO_OPCAO);
+        simulacao = salvar(simulacao);
+        String mensagem = switch (codigo) {
+            case "TIMEOUT" -> "O servico de tarifacao demorou alem do limite. Tente novamente ou refaca a pesquisa.";
+            case "HTTP_ERRO", "RESPOSTA_VAZIA", "ERRO_INTEGRACAO" ->
+                    "O servico de tarifacao esta indisponivel no momento. Tente novamente ou refaca a pesquisa.";
+            case "OFERTA_EXPIRADA" -> "A sessao da oferta expirou. Refaca a pesquisa para consultar tarifas atualizadas.";
+            case "PRECOS_ORIGINAIS_INCOMPLETOS", "TAXAS_ORIGINAIS_AMBIGUAS" ->
+                    "Nao foi possivel identificar os valores originais de cada passageiro, sem estimar medias. Solicite a conferencia de um atendente.";
+            case "PRECOS_INCOMPLETOS", "PRECOS_INCONSISTENTES" ->
+                    "A companhia nao retornou valores completos e consistentes para os passageiros selecionados. Escolha outra opcao ou refaca a pesquisa.";
+            default -> "A disponibilidade pode ter mudado. Escolha outra opcao ou refaca a pesquisa.";
+        };
+        if (recuperar) mensagem += " Faca uma nova pesquisa ou solicite ajuda a um atendente para continuar.";
+        RemarcacaoSimulacaoResponse response = respostaBase(simulacao,
+                falhaIntegracao ? "Nao foi possivel consultar a tarifa" : "Nao foi possivel confirmar essa tarifa", mensagem);
+        if (falhaIntegracao) response.setMotivoBloqueio("FALHA_INTEGRACAO_TARIFACAO");
+        if (recuperar) {
+            RemarcacaoRequest.Pesquisar criterios = vazio(simulacao.getCriteriosJson()) ? null
+                    : ler(simulacao.getCriteriosJson(), RemarcacaoRequest.Pesquisar.class);
+            response.setCriterios(montarCriterios(trecho(reserva, simulacao.getTrechoIndice()),
+                    criterios == null ? null : criterios.getData(), criterios == null ? null : criterios.getPeriodo(),
+                    criterios != null && Boolean.TRUE.equals(criterios.getSomenteDireto())));
+            ajustarDataMinimaConjunta(response, simulacao);
+        } else {
+            response.setOpcoes(montarOpcoes(lerOpcoes(simulacao.getResultadosJson())));
+        }
+        registrarEvento(simulacao, "REMARCACAO_TARIFACAO_INDISPONIVEL",
+                "Tarifa selecionada nao pode ser confirmada.", json(Map.of(
+                        "codigo", codigo, "tentativasSemProgresso", selecao.getFalhasTarifacao(),
+                        "recuperacaoNecessaria", recuperar, "correlacao", java.util.UUID.randomUUID().toString())));
         registrarCard(simulacao, response);
         return response;
     }
@@ -1051,7 +1103,8 @@ public class ChatConfiancaRemarcacaoService {
             selecao.setOpcao(primeira.getOpcaoView());
             selecao.setFamilia(primeira.getFamiliaView());
         }
-        simulacao.setOfertaSelecionadaJson(selecao.getTrechos().isEmpty() ? null : json(selecao));
+        simulacao.setOfertaSelecionadaJson(selecao.getTrechos().isEmpty()
+                && !selecao.isRecuperacaoTarifacaoNecessaria() ? null : json(selecao));
     }
 
     public RemarcacaoSimulacaoResponse consultar(Long id, Integer codgUsuario) {
@@ -1953,7 +2006,8 @@ public class ChatConfiancaRemarcacaoService {
                 if (chaves.add(chave)) resultado.add(trecho);
             }
         }
-        resultado.sort((a, b) -> valorMenor(a).compareTo(valorMenor(b)));
+        resultado.sort(java.util.Comparator.comparing(this::valorMenor,
+                java.util.Comparator.nullsLast(BigDecimal::compareTo)));
         diagnostico.opcoes = resultado.stream().limit(LIMITE_OPCOES).collect(Collectors.toList());
         return diagnostico;
     }
@@ -1985,23 +2039,24 @@ public class ChatConfiancaRemarcacaoService {
         }
 
         if (possuiTarifaParaTodos(preco, passageirosSelecionados)) {
-            NormalizacaoPreco normalizacao = identificarNormalizacaoPreco(
-                    preco, passageirosSelecionados);
-            Map<String, Integer> quantidadesPorTipo = contagensPassageiros(passageirosSelecionados);
-            for (Passageiro passageiro : passageirosSelecionados) {
-                int indice = reserva == null || reserva.getPassageiros() == null
-                        ? -1 : reserva.getPassageiros().indexOf(passageiro);
-                BigDecimal tarifaOriginal = valoresOriginaisPassageiro(
-                        reserva, passageiro, indice).getTarifa();
-                String tipo = tipoPassageiro(passageiro);
-                BigDecimal novaTarifa = normalizacao.porPassageiro(
-                        decimal(precoTipo(preco, tipo).getValorTarifa()),
-                        quantidadesPorTipo.getOrDefault(tipo, 1),
-                        ComponentePreco.TARIFA);
-                if (tarifaOriginal == null || novaTarifa == null) return ResultadoTarifaMinima.DADOS_INCOMPLETOS;
-                if (!tarifaIgualOuMaior(tarifaOriginal, novaTarifa)) return ResultadoTarifaMinima.ABAIXO_MINIMO;
+            try {
+                NormalizacaoPreco normalizacao = identificarNormalizacaoPreco(preco, passageirosSelecionados);
+                Map<String, Integer> quantidadesPorTipo = contagensPassageiros(passageirosSelecionados);
+                for (Passageiro passageiro : passageirosSelecionados) {
+                    int indice = reserva.getPassageiros().indexOf(passageiro);
+                    BigDecimal tarifaOriginal = valoresOriginaisPassageiro(reserva, passageiro, indice).getTarifa();
+                    String tipo = tipoPassageiro(passageiro);
+                    normalizacao.proximoPassageiro(tipo);
+                    BigDecimal novaTarifa = normalizacao.porPassageiro(
+                            decimal(precoTipo(preco, tipo).getValorTarifa()),
+                            quantidadesPorTipo.getOrDefault(tipo, 1), ComponentePreco.TARIFA);
+                    if (tarifaOriginal == null || novaTarifa == null) return ResultadoTarifaMinima.DADOS_INCOMPLETOS;
+                    if (!tarifaIgualOuMaior(tarifaOriginal, novaTarifa)) return ResultadoTarifaMinima.ABAIXO_MINIMO;
+                }
+                return ResultadoTarifaMinima.COMPATIVEL;
+            } catch (DadosTarifacaoException ex) {
+                return ResultadoTarifaMinima.DADOS_INCOMPLETOS;
             }
-            return ResultadoTarifaMinima.COMPATIVEL;
         }
 
         BigDecimal novaTarifaTotal = decimal(preco.getTotalTarifa());
@@ -2038,8 +2093,12 @@ public class ChatConfiancaRemarcacaoService {
         BigDecimal total = BigDecimal.ZERO;
         for (Passageiro passageiro : passageirosSelecionados) {
             int indice = reserva.getPassageiros().indexOf(passageiro);
-            BigDecimal tarifa = valoresOriginaisPassageiro(
-                    reserva, passageiro, indice).getTarifa();
+            BigDecimal tarifa;
+            try {
+                tarifa = valoresOriginaisPassageiro(reserva, passageiro, indice).getTarifa();
+            } catch (DadosTarifacaoException ex) {
+                return null;
+            }
             if (tarifa == null) return null;
             total = total.add(tarifa);
         }
@@ -2229,14 +2288,23 @@ public class ChatConfiancaRemarcacaoService {
                 ? familiaTarifariaAlterada(reserva, indicesTrechos, selecoes)
                 : null;
         Map<Integer, List<BigDecimal>> taxasEmbarquePorTrecho =
-                carregarTaxasEmbarquePorTrecho(reserva);
+                carregarTaxasEmbarquePorTrecho(reserva, passageirosSelecionados);
         Map<String, Integer> quantidadesPorTipo = contagensPassageiros(passageirosSelecionados);
         NormalizacaoPreco normalizacaoPreco = identificarNormalizacaoPreco(preco, passageirosSelecionados);
+        Map<Integer, ValoresPassageiro> valoresOriginais = new HashMap<>();
+        // Valida todos antes de consultar regras: nunca calcula com medias ou identidades ambiguas.
         for (Passageiro passageiro : passageirosSelecionados) {
             int indice = reserva.getPassageiros().indexOf(passageiro);
-            ValoresPassageiro originais = valoresOriginaisPassageiro(reserva, passageiro, indice);
+            ValoresPassageiro valores = valoresOriginaisPassageiro(reserva, passageiro, indice, indicesTrechos.size());
+            if (valores.getTarifa() == null) throw new DadosTarifacaoException("PRECOS_ORIGINAIS_INCOMPLETOS");
+            valoresOriginais.put(indice, valores);
+        }
+        for (Passageiro passageiro : passageirosSelecionados) {
+            int indice = reserva.getPassageiros().indexOf(passageiro);
+            ValoresPassageiro originais = valoresOriginais.get(indice);
             houveRateioOriginal = houveRateioOriginal || originais.isRateado();
             String tipoPassageiro = tipoPassageiro(passageiro);
+            normalizacaoPreco.proximoPassageiro(tipoPassageiro);
             int quantidadeTipo = quantidadesPorTipo.getOrDefault(tipoPassageiro, 1);
             PrecoTipo novoPreco = precoTipo(preco, tipoPassageiro);
             BigDecimal novaTarifa = normalizacaoPreco.porPassageiro(
@@ -2264,15 +2332,17 @@ public class ChatConfiancaRemarcacaoService {
                     taxaServicoNova,
                     taxaServicoOriginal);
 
+            BigDecimal tarifaNaoAlterada = originais.getTarifaIntegral().subtract(originais.getTarifa());
+            BigDecimal taxaNaoAlterada = originais.getTaxaEmbarqueIntegral().subtract(zero(originais.getTaxaEmbarque()));
             RegraAereaAlteracaoConsultaRequest regraRequest = montarRequestRegra(
                     reserva,
                     trecho,
-                    originais.getTarifa(),
-                    originais.getTaxaEmbarque(),
-                    novaTarifa,
-                    novaTaxaEmbarque,
+                    originais.getTarifaIntegral(),
+                    originais.getTaxaEmbarqueIntegral(),
+                    novaTarifa.add(tarifaNaoAlterada),
+                    novaTaxaEmbarque.add(taxaNaoAlterada),
                     diferencaTaxaServico,
-                    originais.getTotal(),
+                    originais.getTotalIntegral(),
                     1,
                     indicesTrechos.size());
             regraRequest.setFamiliaTarifariaAlterada(familiaTarifariaAlterada);
@@ -2325,8 +2395,8 @@ public class ChatConfiancaRemarcacaoService {
             item.setNome(nomePassageiro(passageiro, indice < 0 ? 0 : indice));
             item.setTipo(tipoPassageiro(passageiro));
             item.setFamiliaOriginal(familiaOriginal);
-            item.setTarifaOriginal(zero(calculo.getValorTarifaBase()));
-            item.setNovaTarifa(zero(calculo.getValorNovaTarifa()));
+            item.setTarifaOriginal(ratearValoresOriginaisPorTrecho ? originais.getTarifa() : zero(calculo.getValorTarifaBase()));
+            item.setNovaTarifa(ratearValoresOriginaisPorTrecho ? novaTarifa : zero(calculo.getValorNovaTarifa()));
             item.setTaxaEmbarqueOriginal(zero(calculo.getValorTaxasBase()));
             item.setNovaTaxaEmbarque(zero(calculo.getValorNovasTaxas()));
             item.setTaxaServicoOriginal(taxaServicoOriginal);
@@ -3172,7 +3242,7 @@ public class ChatConfiancaRemarcacaoService {
         if (ordem < 0) throw regra(409, "O trecho ativo nao pertence a remarcacao atual.");
         for (SelecaoTrechoPersistida item : selecao.getTrechos()) {
             int ordemSalva = indices.indexOf(item.getTrechoIndice());
-            if (ordemSalva < 0 || ordemSalva == ordem) continue;
+            if (ordemSalva < 0 || ordemSalva == ordem || item.getOpcao() == null) continue;
             if (item.getOpcao() != null) {
                 String anteriorDestino = ordemSalva < ordem
                         ? iata(item.getOpcao().getDestino()) : iata(opcao.getDestino());
@@ -3248,6 +3318,7 @@ public class ChatConfiancaRemarcacaoService {
             List<Integer> indicesObrigatorios,
             SelecaoPersistida selecao) {
         Set<Integer> selecionados = selecao.getTrechos().stream()
+                .filter(item -> item.getOpcao() != null && item.getFamilia() != null)
                 .map(SelecaoTrechoPersistida::getTrechoIndice)
                 .collect(Collectors.toSet());
         return indicesObrigatorios.stream()
@@ -3268,7 +3339,7 @@ public class ChatConfiancaRemarcacaoService {
         List<SelecaoTrechoPersistida> resultado = new ArrayList<>();
         for (Integer indice : indicesObrigatorios) {
             SelecaoTrechoPersistida item = porIndice.get(indice);
-            if (item == null) {
+            if (item == null || item.getOpcao() == null || item.getFamilia() == null) {
                 throw regra(409, "Selecione todos os trechos obrigatorios antes de calcular a previa.");
             }
             resultado.add(item);
@@ -3335,6 +3406,19 @@ public class ChatConfiancaRemarcacaoService {
     private NormalizacaoPreco identificarNormalizacaoPreco(
             Preco preco,
             List<Passageiro> passageiros) {
+        for (Map.Entry<String, Integer> entrada : contagensPassageiros(passageiros).entrySet()) {
+            if (entrada.getValue() <= 0) continue;
+            PrecoTipo tipo = precoTipo(preco, entrada.getKey());
+            if (tipo == null || (tipo.getQuantidade() != null && !tipo.getQuantidade().equals(entrada.getValue()))) {
+                throw new DadosTarifacaoException("PRECOS_INCONSISTENTES");
+            }
+            validarValoresPreco(tipo.getValorTarifa(), tipo.getValorTaxaEmbarque(), tipo.getValorTaxaCombustivel(),
+                    tipo.getValorTaxaAssento(), tipo.getValorTaxaBagagem(), tipo.getValorTaxaMenorDesacompanhado(),
+                    tipo.getValorTaxaServico(), tipo.getValorFee(), tipo.getValorRav());
+        }
+        validarValoresPreco(preco.getTotalTarifa(), preco.getTarifa(), preco.getTotalTaxaEmbarque(),
+                preco.getTotalTaxaDeCombustivel(), preco.getTotalTaxaAssento(), preco.getTotalTaxaBagagem(),
+                preco.getTotalTaxaMenorDesacompanhado(), preco.getTotalTaxaServico());
         return new NormalizacaoPreco(
                 componenteAgrupado(preco, passageiros, ComponentePreco.TARIFA),
                 componenteAgrupado(preco, passageiros, ComponentePreco.TAXA_EMBARQUE),
@@ -3345,46 +3429,47 @@ public class ChatConfiancaRemarcacaoService {
                 componenteAgrupado(preco, passageiros, ComponentePreco.TAXA_SERVICO));
     }
 
+    private void validarValoresPreco(Double... valores) {
+        for (Double valor : valores) {
+            if (valor != null && (!Double.isFinite(valor) || valor < 0)) {
+                throw new DadosTarifacaoException("PRECOS_INCONSISTENTES");
+            }
+        }
+    }
+
     private boolean componenteAgrupado(
             Preco preco,
             List<Passageiro> passageiros,
             ComponentePreco componente) {
         BigDecimal totalInformado = totalComponente(preco, componente);
-        if (totalInformado == null || totalInformado.signum() <= 0) {
-            return false;
-        }
 
         Map<String, Integer> quantidades = contagensPassageiros(passageiros);
         BigDecimal totalPorTipo = BigDecimal.ZERO;
         BigDecimal totalPorPassageiro = BigDecimal.ZERO;
-        boolean encontrouValor = false;
         for (Map.Entry<String, Integer> entrada : quantidades.entrySet()) {
             int quantidade = entrada.getValue() == null ? 0 : entrada.getValue();
             if (quantidade <= 0) continue;
             PrecoTipo precoTipo = precoTipo(preco, entrada.getKey());
             BigDecimal valor = valorComponente(precoTipo, componente);
             if (valor == null) continue;
-            encontrouValor = encontrouValor || valor.signum() > 0;
             totalPorTipo = totalPorTipo.add(valor);
             totalPorPassageiro = totalPorPassageiro.add(
                     valor.multiply(BigDecimal.valueOf(quantidade)));
         }
-        if (!encontrouValor) return false;
-
-        BigDecimal diferencaAgrupada = totalInformado.subtract(totalPorTipo).abs();
-        BigDecimal diferencaUnitarios = totalInformado.subtract(totalPorPassageiro).abs();
-        // So divide quando o total informado confirma o comportamento
-        // agrupado. Se o fornecedor nao informar o total, preservamos o
-        // contrato padrao (valor unitario) para evitar uma divisao indevida.
-        return diferencaAgrupada.compareTo(diferencaUnitarios) < 0
-                && toleranciaTotal(totalInformado, totalPorTipo);
+        if (totalInformado == null) {
+            if (totalPorTipo.compareTo(totalPorPassageiro) == 0) return false;
+            throw new DadosTarifacaoException("PRECOS_INCONSISTENTES");
+        }
+        if (toleranciaTotal(totalInformado, totalPorPassageiro)) return false;
+        if (toleranciaTotal(totalInformado, totalPorTipo)) return true;
+        throw new DadosTarifacaoException("PRECOS_INCONSISTENTES");
     }
 
     private BigDecimal totalComponente(Preco preco, ComponentePreco componente) {
         if (preco == null) return null;
         switch (componente) {
             case TARIFA:
-                return primeiroDecimal(preco.getTotalTarifa(), preco.getTarifa());
+                return decimal(preco.getTotalTarifa() != null ? preco.getTotalTarifa() : preco.getTarifa());
             case TAXA_EMBARQUE:
                 return decimal(preco.getTotalTaxaEmbarque());
             case TAXA_COMBUSTIVEL:
@@ -3425,10 +3510,7 @@ public class ChatConfiancaRemarcacaoService {
     }
 
     private boolean toleranciaTotal(BigDecimal informado, BigDecimal calculado) {
-        BigDecimal tolerancia = new BigDecimal("0.05");
-        BigDecimal percentual = informado.abs().multiply(new BigDecimal("0.005"));
-        if (percentual.compareTo(tolerancia) > 0) tolerancia = percentual;
-        return informado.subtract(calculado).abs().compareTo(tolerancia) <= 0;
+        return informado.subtract(calculado).abs().compareTo(new BigDecimal("0.01")) <= 0;
     }
 
     private BigDecimal novasTaxasPassageiro(PrecoTipo preco) {
@@ -3506,7 +3588,8 @@ public class ChatConfiancaRemarcacaoService {
         return nova.add(originalNaoAlterado).setScale(2, RoundingMode.HALF_UP);
     }
 
-    private Map<Integer, List<BigDecimal>> carregarTaxasEmbarquePorTrecho(Reserva reserva) {
+    private Map<Integer, List<BigDecimal>> carregarTaxasEmbarquePorTrecho(
+            Reserva reserva, List<Passageiro> passageirosSelecionados) {
         Map<Integer, List<BigDecimal>> resultado = new HashMap<>();
         if (reserva == null
                 || vazio(reserva.getLocalizador())
@@ -3525,10 +3608,10 @@ public class ChatConfiancaRemarcacaoService {
             }
 
             int quantidadeTrechos = reserva.getViagens().size();
-            for (int indice = 0; indice < reserva.getPassageiros().size(); indice++) {
-                Passageiro passageiro = reserva.getPassageiros().get(indice);
+            for (Passageiro passageiro : passageirosSelecionados) {
+                int indice = reserva.getPassageiros().indexOf(passageiro);
                 com.confApi.db.confManager.passageiro.Passageiro passageiroDb =
-                        localizarPassageiroDb(reservaDb, passageiro, indice);
+                        localizarPassageiroDb(reservaDb, reserva, passageiro, indice);
                 if (passageiroDb == null
                         || passageiroDb.getReservaValores() == null
                         || passageiroDb.getReservaValores().size() != quantidadeTrechos) {
@@ -3541,6 +3624,8 @@ public class ChatConfiancaRemarcacaoService {
                 }
                 resultado.put(indice, taxas);
             }
+        } catch (DadosTarifacaoException ex) {
+            throw ex;
         } catch (Exception ex) {
             LOG.log(Level.FINE,
                     "Nao foi possivel carregar taxas de embarque por trecho para a remarcacao.", ex);
@@ -3550,33 +3635,14 @@ public class ChatConfiancaRemarcacaoService {
 
     private com.confApi.db.confManager.passageiro.Passageiro localizarPassageiroDb(
             ReservaAereo reservaDb,
+            Reserva reserva,
             Passageiro passageiro,
             int indice) {
-        if (reservaDb == null || reservaDb.getPassageiros() == null) {
-            return null;
-        }
-
-        String cpf = somenteDigitos(passageiro == null ? null : passageiro.getCpf());
-        if (!vazio(cpf)) {
-            com.confApi.db.confManager.passageiro.Passageiro porCpf = reservaDb.getPassageiros().stream()
-                    .filter(java.util.Objects::nonNull)
-                    .filter(item -> cpf.equals(somenteDigitos(item.getCpf())))
-                    .findFirst()
-                    .orElse(null);
-            if (porCpf != null) {
-                return porCpf;
-            }
-        }
-
-        String nome = normalizar(nomePassageiro(passageiro, Math.max(0, indice)));
-        return reservaDb.getPassageiros().stream()
-                .filter(java.util.Objects::nonNull)
-                .filter(item -> nome.equals(normalizar(
-                        (item.getNomePassageiro() == null ? "" : item.getNomePassageiro())
-                                + " "
-                                + (item.getSobrenomePassageiro() == null ? "" : item.getSobrenomePassageiro()))))
-                .findFirst()
-                .orElse(null);
+        return associarPassageiro(reserva, passageiro, indice, reservaDb.getPassageiros(),
+                item -> item.getCpf(), item ->
+                        (item.getNomePassageiro() == null ? "" : item.getNomePassageiro()) + " "
+                                + (item.getSobrenomePassageiro() == null ? "" : item.getSobrenomePassageiro()),
+                "TAXAS_ORIGINAIS_AMBIGUAS");
     }
 
     private BigDecimal novaTaxaServicoPassageiro(PrecoTipo preco) {
@@ -3637,48 +3703,58 @@ public class ChatConfiancaRemarcacaoService {
             Reserva reserva,
             Passageiro passageiro,
             int indice) {
+        return valoresOriginaisPassageiro(reserva, passageiro, indice, 1);
+    }
+
+    private ValoresPassageiro valoresOriginaisPassageiro(
+            Reserva reserva, Passageiro passageiro, int indice, int trechosSelecionados) {
         ValoresPassageiro resultado = new ValoresPassageiro();
         ValorBase base = reserva.getValorReserva() == null
                 ? null : reserva.getValorReserva().getValorBase();
-        ValorPassageiro valorPassageiro = localizarValorPassageiro(base, passageiro, indice);
+        ValorPassageiro valorPassageiro = localizarValorPassageiro(reserva, base, passageiro, indice);
         if (valorPassageiro != null) {
-            resultado.setTaxaEmbarqueIntegral(
-                    zero(decimal(valorPassageiro.getTaxaEmbarque())));
-            resultado.setTarifa(ratear(decimal(valorPassageiro.getTarifa()), reserva));
-            resultado.setTaxaEmbarque(ratear(
-                    zero(decimal(valorPassageiro.getTaxaEmbarque())), reserva));
-            resultado.setTaxaDu(ratear(decimal(valorPassageiro.getTaxaDU()), reserva));
-            resultado.setTaxaRc(ratear(decimal(valorPassageiro.getRC()), reserva));
-            resultado.setRav(ratear(decimal(valorPassageiro.getRAV()), reserva));
-            resultado.setTotal(ratear(decimal(valorPassageiro.getTotal()), reserva));
-            if (resultado.getTotal() == null && resultado.getTarifa() != null) {
-                resultado.setTotal(somar(resultado.getTarifa(), resultado.getTaxaEmbarque()));
-            }
-            return resultado;
+            resultado.setTarifa(decimal(valorPassageiro.getTarifa()));
+            resultado.setTaxaEmbarque(zero(decimal(valorPassageiro.getTaxaEmbarque())));
+            resultado.setTaxaDu(decimal(valorPassageiro.getTaxaDU()));
+            resultado.setTaxaRc(decimal(valorPassageiro.getRC()));
+            resultado.setRav(decimal(valorPassageiro.getRAV()));
+            resultado.setTotal(decimal(valorPassageiro.getTotal()));
+        } else if (base != null && reserva.getPassageiros() != null && reserva.getPassageiros().size() == 1
+                && (base.getValorPassageiroList() == null || base.getValorPassageiroList().isEmpty())) {
+            // O total da reserva so identifica um passageiro quando ele e o unico.
+            resultado.setTarifa(decimal(base.getTarifa()));
+            resultado.setTaxaEmbarque(zero(decimal(base.getTaxaEmbarque())));
+            resultado.setTaxaDu(decimal(base.getTaxaDU()));
+            resultado.setTaxaRc(decimal(base.getRC()));
+            resultado.setRav(decimal(base.getRAV()));
+            resultado.setTotal(decimal(base.getTotal()));
         }
-
-        int quantidadePassageiros = Math.max(
-                1, reserva.getPassageiros() == null ? 0 : reserva.getPassageiros().size());
-        resultado.setTaxaEmbarqueIntegral(
-                zero(decimal(base == null ? null : base.getTaxaEmbarque()))
-                        .divide(BigDecimal.valueOf(quantidadePassageiros), 2, RoundingMode.HALF_UP));
-        resultado.setTarifa(ratearPorPassageiro(
-                decimal(base == null ? null : base.getTarifa()), reserva, quantidadePassageiros));
-        resultado.setTaxaEmbarque(ratearPorPassageiro(
-                decimal(base == null ? null : base.getTaxaEmbarque()), reserva, quantidadePassageiros));
-        resultado.setTaxaDu(ratearPorPassageiro(
-                decimal(base == null ? null : base.getTaxaDU()), reserva, quantidadePassageiros));
-        resultado.setTaxaRc(ratearPorPassageiro(
-                decimal(base == null ? null : base.getRC()), reserva, quantidadePassageiros));
-        resultado.setRav(ratearPorPassageiro(
-                decimal(base == null ? null : base.getRAV()), reserva, quantidadePassageiros));
-        resultado.setTotal(ratearPorPassageiro(
-                decimal(base == null ? null : base.getTotal()), reserva, quantidadePassageiros));
-        resultado.setRateado(true);
+        if (resultado.getTotal() == null && resultado.getTarifa() != null) {
+            resultado.setTotal(somar(resultado.getTarifa(), resultado.getTaxaEmbarque()));
+        }
+        resultado.setTarifaIntegral(resultado.getTarifa());
+        resultado.setTaxaEmbarqueIntegral(zero(resultado.getTaxaEmbarque()));
+        resultado.setTotalIntegral(resultado.getTotal());
+        int trechos = reserva.getViagens() == null ? 1 : Math.max(1, reserva.getViagens().size());
+        if (ratearValoresOriginaisPorTrecho && trechosSelecionados < trechos) {
+            resultado.setTarifa(parcelaTrechos(resultado.getTarifa(), trechosSelecionados, trechos));
+            resultado.setTaxaEmbarque(parcelaTrechos(resultado.getTaxaEmbarque(), trechosSelecionados, trechos));
+            resultado.setTaxaDu(parcelaTrechos(resultado.getTaxaDu(), trechosSelecionados, trechos));
+            resultado.setTaxaRc(parcelaTrechos(resultado.getTaxaRc(), trechosSelecionados, trechos));
+            resultado.setRav(parcelaTrechos(resultado.getRav(), trechosSelecionados, trechos));
+            resultado.setTotal(parcelaTrechos(resultado.getTotal(), trechosSelecionados, trechos));
+            resultado.setRateado(true);
+        }
         return resultado;
     }
 
+    private BigDecimal parcelaTrechos(BigDecimal valor, int selecionados, int total) {
+        return valor == null ? null : valor.multiply(BigDecimal.valueOf(selecionados))
+                .divide(BigDecimal.valueOf(total), 2, RoundingMode.HALF_UP);
+    }
+
     private ValorPassageiro localizarValorPassageiro(
+            Reserva reserva,
             ValorBase base,
             Passageiro passageiro,
             int indice) {
@@ -3686,32 +3762,30 @@ public class ChatConfiancaRemarcacaoService {
                 || base.getValorPassageiroList().isEmpty()) {
             return null;
         }
-        String cpf = somenteDigitos(passageiro == null ? null : passageiro.getCpf());
-        if (!vazio(cpf)) {
-            ValorPassageiro porCpf = base.getValorPassageiroList().stream()
-                    .filter(java.util.Objects::nonNull)
-                    .filter(item -> cpf.equals(somenteDigitos(item.getCpf())))
-                    .findFirst()
-                    .orElse(null);
-            if (porCpf != null) return porCpf;
-        }
-
-        String nome = normalizar(nomePassageiro(passageiro, Math.max(0, indice)));
-        ValorPassageiro porNome = base.getValorPassageiroList().stream()
-                .filter(java.util.Objects::nonNull)
-                .filter(item -> !vazio(item.getNomePassageiro())
-                        && nome.equals(normalizar(item.getNomePassageiro())))
-                .findFirst()
-                .orElse(null);
-        if (porNome != null) return porNome;
-        return indice >= 0 && indice < base.getValorPassageiroList().size()
-                ? base.getValorPassageiroList().get(indice) : null;
+        return associarPassageiro(reserva, passageiro, indice, base.getValorPassageiroList(),
+                ValorPassageiro::getCpf, ValorPassageiro::getNomePassageiro, "PRECOS_ORIGINAIS_INCOMPLETOS");
     }
 
-    private BigDecimal ratearPorPassageiro(BigDecimal valor, Reserva reserva, int passageiros) {
-        if (valor == null) return null;
-        return ratear(valor, reserva)
-                .divide(BigDecimal.valueOf(Math.max(1, passageiros)), 2, RoundingMode.HALF_UP);
+    private <T> T associarPassageiro(Reserva reserva, Passageiro passageiro, int indice, List<T> valores,
+                                   java.util.function.Function<T, String> documento,
+                                   java.util.function.Function<T, String> nomeValor, String codigoAmbiguidade) {
+        String cpf = somenteDigitos(passageiro == null ? null : passageiro.getCpf());
+        String nome = normalizar(nomePassageiro(passageiro, Math.max(0, indice)));
+        List<T> porCpf = valores.stream().filter(java.util.Objects::nonNull)
+                .filter(item -> !vazio(cpf) && cpf.equals(somenteDigitos(documento.apply(item)))).toList();
+        long passageirosComCpf = reserva.getPassageiros().stream().filter(java.util.Objects::nonNull)
+                .filter(item -> !vazio(cpf) && cpf.equals(somenteDigitos(item.getCpf()))).count();
+        if (porCpf.size() == 1 && passageirosComCpf == 1) return porCpf.get(0);
+        List<T> candidatos = porCpf.isEmpty() ? valores : porCpf;
+        List<T> porNome = candidatos.stream().filter(java.util.Objects::nonNull)
+                .filter(item -> vazio(cpf) || vazio(somenteDigitos(documento.apply(item)))
+                        || cpf.equals(somenteDigitos(documento.apply(item))))
+                .filter(item -> !vazio(nome) && nome.equals(normalizar(nomeValor.apply(item)))).toList();
+        long passageirosComNome = reserva.getPassageiros().stream().filter(java.util.Objects::nonNull)
+                .filter(item -> nome.equals(normalizar(nomePassageiro(item, 0)))).count();
+        if (porNome.size() == 1 && passageirosComNome == 1) return porNome.get(0);
+        if (!porCpf.isEmpty() || !porNome.isEmpty()) throw new DadosTarifacaoException(codigoAmbiguidade);
+        return null;
     }
 
     private String familiaOriginal(TrechoReserva trecho) {
@@ -3811,15 +3885,18 @@ public class ChatConfiancaRemarcacaoService {
     }
 
     private BigDecimal valorMenor(Trecho trecho) {
-        if (trecho == null || trecho.getFamilias() == null) return BigDecimal.valueOf(Long.MAX_VALUE);
+        if (trecho == null || trecho.getFamilias() == null) return null;
         return trecho.getFamilias().stream().map(this::valorFamilia).filter(java.util.Objects::nonNull)
-                .min(BigDecimal::compareTo).orElse(BigDecimal.valueOf(Long.MAX_VALUE));
+                .min(BigDecimal::compareTo).orElse(null);
     }
 
     private BigDecimal valorFamilia(FamiliaPreco familia) {
         if (familia == null || familia.getPreco() == null) return null;
-        return primeiroDecimal(familia.getPreco().getTotalGeral(), familia.getPreco().getTotal(),
-                familia.getPreco().getTotalTarifa(), familia.getPreco().getTarifa());
+        Preco preco = familia.getPreco();
+        BigDecimal total = primeiroDecimal(preco.getTotalGeral(), preco.getTotal(), preco.getTotalTarifa(), preco.getTarifa());
+        if (total != null && total.signum() > 0) return total;
+        // TotalGeral nasce com zero no DTO; sozinho, ele nao confirma gratuidade.
+        return primeiroDecimal(preco.getTotal(), preco.getTotalTarifa(), preco.getTarifa());
     }
 
     private String descricaoBagagem(FamiliaPreco familia) {
@@ -3938,12 +4015,18 @@ public class ChatConfiancaRemarcacaoService {
 
     private BigDecimal primeiroDecimal(Double... valores) {
         if (valores == null) return null;
-        for (Double valor : valores) if (valor != null && valor >= 0) return decimal(valor);
-        return null;
+        BigDecimal zeroInformado = null;
+        for (Double valor : valores) {
+            if (valor == null || !Double.isFinite(valor) || valor < 0) continue;
+            if (valor > 0) return decimal(valor);
+            zeroInformado = BigDecimal.ZERO.setScale(2);
+        }
+        return zeroInformado;
     }
 
     private BigDecimal decimal(Double valor) {
-        return valor == null ? null : BigDecimal.valueOf(valor).setScale(2, RoundingMode.HALF_UP);
+        return valor == null || !Double.isFinite(valor) || valor < 0
+                ? null : BigDecimal.valueOf(valor).setScale(2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal zero(BigDecimal valor) {
@@ -4034,6 +4117,8 @@ public class ChatConfiancaRemarcacaoService {
     }
 
     private static class NormalizacaoPreco {
+        private final Map<String, Integer> ordensPorTipo = new HashMap<>();
+        private int ordemTipo;
         private final boolean tarifaAgrupada;
         private final boolean taxaEmbarqueAgrupada;
         private final boolean taxaCombustivelAgrupada;
@@ -4066,7 +4151,13 @@ public class ChatConfiancaRemarcacaoService {
             if (valor == null || quantidade <= 1 || !agrupado(componente)) {
                 return valor;
             }
-            return valor.divide(BigDecimal.valueOf(quantidade), 2, RoundingMode.HALF_UP);
+            BigDecimal parcela = valor.divide(BigDecimal.valueOf(quantidade), 2, RoundingMode.DOWN);
+            return ordemTipo == quantidade
+                    ? valor.subtract(parcela.multiply(BigDecimal.valueOf(quantidade - 1))) : parcela;
+        }
+
+        private void proximoPassageiro(String tipo) {
+            ordemTipo = ordensPorTipo.merge(tipo, 1, Integer::sum);
         }
 
         private boolean agrupado(ComponentePreco componente) {
@@ -4093,6 +4184,8 @@ public class ChatConfiancaRemarcacaoService {
 
     @Data
     private static class SelecaoPersistida {
+        private int falhasTarifacao;
+        private boolean recuperacaoTarifacaoNecessaria;
         private RemarcacaoSimulacaoResponse.OpcaoVoo opcao;
         private RemarcacaoSimulacaoResponse.Familia familia;
         private List<SelecaoTrechoPersistida> trechos = new ArrayList<>();
@@ -4119,12 +4212,14 @@ public class ChatConfiancaRemarcacaoService {
     @Data
     private static class ValoresPassageiro {
         private BigDecimal tarifa;
+        private BigDecimal tarifaIntegral;
         private BigDecimal taxaEmbarque;
         private BigDecimal taxaEmbarqueIntegral;
         private BigDecimal taxaDu;
         private BigDecimal taxaRc;
         private BigDecimal rav;
         private BigDecimal total;
+        private BigDecimal totalIntegral;
         private boolean rateado;
     }
 
@@ -4135,5 +4230,14 @@ public class ChatConfiancaRemarcacaoService {
         private Long regraId;
         private RemarcacaoSimulacaoResponse.Previa previa;
         private List<RegraAereaAlteracaoConsultaResponse> regras = new ArrayList<>();
+    }
+
+    private static class DadosTarifacaoException extends RuntimeException {
+        private final String codigo;
+
+        private DadosTarifacaoException(String codigo) {
+            super(codigo);
+            this.codigo = codigo;
+        }
     }
 }

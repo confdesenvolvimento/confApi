@@ -89,7 +89,9 @@ class MobileChatIdentityTest {
     }
     @Test void delegationCannotBeCreatedForOtherServicesOrPendingLogin() {
         assertThrows(MobileFailure.class, () -> grants.issue(session, "POST", "v1/aereo/reservar", null, body));
-        session.primary = false; assertThrows(MobileFailure.class, this::grant);
+        var identified = new MobileSessions.Session(session.login, session.device, session.profile, false);
+        identified.accessUntil = session.accessUntil;
+        assertThrows(MobileFailure.class, () -> grants.issue(identified, "POST", path, "codgUsuario=42", body));
     }
     private void denied(MockHttpServletRequest request) throws Exception {
         var response = new MockHttpServletResponse();

@@ -25,9 +25,9 @@ public class MobileUpstream {
     MobileUpstream(MobileSettings settings) { this.settings=settings; }
     protected synchronized String technicalToken() {
         if(technicalToken!=null&&tokenUntil.isAfter(Instant.now()))return technicalToken;
-        var result=request(settings.initial("hub")+"user/auth","POST",JSON.valueToTree(Map.of("login",settings.secret("technicalLogin"),"senha",settings.secret("technicalPassword"))),null);
+        var result=requestFrom("hub",settings.initial("hub")+"user/auth","POST",JSON.valueToTree(Map.of("login",settings.secret("technical-login"),"senha",settings.secret("technical-password"))),null);
         String token=result.path("token").asText("");
-        if(token.isBlank())throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL");
+        if(token.isBlank())throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL").fromIntegration("hub");
         technicalToken=token;tokenUntil=Instant.now().plusSeconds(60);return token;
     }
     protected JsonNode request(String url,String method,JsonNode body,String authorization) {
@@ -41,24 +41,48 @@ public class MobileUpstream {
             builder.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body.toString()));
             var response=http.send(builder.build(),HttpResponse.BodyHandlers.ofInputStream());
             byte[] bytes;try(var stream=response.body()){bytes=stream.readNBytes(2_000_001);}
-            if(bytes.length>2_000_000)throw new MobileFailure(502,"RESPOSTA_INVALIDA");
+            if(bytes.length>2_000_000)throw new MobileFailure(502,"RESPOSTA_INVALIDA",response.statusCode());
             // These credentials belong to the gateway, never to the mobile session.
             if(response.statusCode()==401)throw integrationAuthenticationFailure(authorization);
-            if(response.statusCode()<200||response.statusCode()>=300)throw new MobileFailure(502,"INTEGRACAO_INDISPONIVEL");
+            if(response.statusCode()<200||response.statusCode()>=300)throw new MobileFailure(502,"INTEGRACAO_INDISPONIVEL",response.statusCode());
             if(bytes.length==0)return JSON.createObjectNode();
             try{return JSON.readTree(bytes);}catch(com.fasterxml.jackson.core.JsonProcessingException notJson){return TextNode.valueOf(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));}
-        } catch(MobileFailure failure) { throw failure; }
-        catch(InterruptedException failure) { Thread.currentThread().interrupt();throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL"); }
-        catch(Exception failure) { throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL"); }
+        } catch (MobileFailure failure) {
+            throw failure;
+        } catch (HttpTimeoutException failure) {
+            throw communicationFailure(MobileFailure.CommunicationFailure.TEMPO_ESGOTADO);
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw communicationFailure(MobileFailure.CommunicationFailure.INTERROMPIDA);
+        } catch (IOException failure) {
+            throw communicationFailure(MobileFailure.CommunicationFailure.CONEXAO);
+        } catch (Exception failure) {
+            throw communicationFailure(MobileFailure.CommunicationFailure.ERRO_INTERNO);
+        }
     }
-    JsonNode call(String service,String path,String method,JsonNode body) { return request(destination(service)+path,method,body,technicalToken()); }
+
+    private MobileFailure communicationFailure(MobileFailure.CommunicationFailure reason) {
+        return new MobileFailure(503, "INTEGRACAO_INDISPONIVEL").withCommunicationFailure(reason);
+    }
+
+    private JsonNode requestFrom(String service, String url, String method, JsonNode body, String authorization) {
+        try {
+            return request(url, method, body, authorization);
+        } catch (MobileFailure failure) {
+            throw failure.fromIntegration(service);
+        }
+    }
+
+    JsonNode call(String service,String path,String method,JsonNode body) {
+        return requestFrom(service, destination(service)+path, method, body, technicalToken());
+    }
     private synchronized MobileFailure integrationAuthenticationFailure(String rejectedToken) {
         // A delayed rejection must not evict a newer credential obtained by another request.
         if(rejectedToken!=null&&rejectedToken.equals(technicalToken)) {
             technicalToken=null;tokenUntil=Instant.EPOCH;
         }
         // Reauthenticate on the next call, without replaying a possibly executed business POST.
-        return new MobileFailure(503,"AUTENTICACAO_INTEGRACAO_INDISPONIVEL");
+        return new MobileFailure(503,"AUTENTICACAO_INTEGRACAO_INDISPONIVEL",401);
     }
     JsonNode registerDevice(JsonNode body,String clientIp) {
         String origin=MobileClientIp.literal(clientIp);
@@ -69,7 +93,7 @@ public class MobileUpstream {
         // A consulta de configuracao nao ocupa o monitor de destinos e token tecnico.
         synchronized(propertiesLock) {
             if(propertyRows==null||!propertiesUntil.isAfter(Instant.now())) {
-                JsonNode rows=request(settings.initial("manager")+"propertiesapp","GET",null,technicalToken());
+                JsonNode rows=requestFrom("manager",settings.initial("manager")+"propertiesapp","GET",null,technicalToken());
                 if(!rows.isArray())throw new MobileFailure(502,"CONFIGURACAO_INVALIDA");
                 propertyRows=rows;propertiesUntil=Instant.now().plusSeconds(60);
             }
@@ -119,9 +143,7 @@ public class MobileUpstream {
         return false;
     }
     private String emailDestination() {
-        if(settings.development()) {
-            String value=settings.secret("emailSendUrl");settings.validate(value);return value;
-        }
+        if (settings.development()) return settings.emailSendUrl();
         for(JsonNode row:properties()) {
             if(row.path("status").asInt()==1&&row.path("nome").asText().matches("(?i)(?:app)?urlEmail")) {
                 String value=row.path("descricao").asText();
@@ -140,7 +162,11 @@ public class MobileUpstream {
         if(!Set.of("sms","whatsapp").contains(channel)||!channelEnabled(channel))throw new MobileFailure(409,"CANAL_INDISPONIVEL");
         String phone=profile.path("celular").asText("").replaceAll("\\s+","");
         if(!phone.matches("\\+?[0-9]{10,15}"))throw new MobileFailure(409,"CONTATO_INDISPONIVEL");
-        call("hub","menssage"+("whatsapp".equals(channel)?"/whatsapp":""),"POST",JSON.valueToTree(Map.of("to",phone,"contents",List.of(Map.of("text","CONFIANÇA CONSOLIDADORA: Use o código "+code+" para validar seu celular no ConfApp")))));
+        boolean whatsapp = "whatsapp".equals(channel);
+        // O Hub usa o texto como a variável do template de autenticação no WhatsApp.
+        String text = whatsapp ? code : "CONFIANÇA CONSOLIDADORA: Use o código " + code + " para validar seu celular no ConfApp";
+        call("hub", whatsapp ? "menssage/whatsapp" : "menssage", "POST",
+                JSON.valueToTree(Map.of("to", phone, "contents", List.of(Map.of("text", text)))));
     }
     void deliverLoginCode(JsonNode profile,String code) {
         // Consulta sem candidato: apenas lê a preferência existente, sem ativar ou cadastrar aparelho.
@@ -184,7 +210,7 @@ public class MobileUpstream {
     private String publicMessage(String value) {
         if(value.length()>4000||value.indexOf('\0')>=0)return "";
         if(technicalToken!=null&&value.contains(technicalToken))return "";
-        if(settings!=null)for(String key:List.of("technicalLogin","technicalPassword","cserviceLogin","cservicePassword","cserviceTokenResponseKey")) {
+        if(settings!=null)for(String key:List.of("technical-login","technical-password","cservice-login","cservice-password","cservice-token-response-key")) {
             try{if(value.contains(settings.secret(key)))return "";}catch(MobileFailure absent){/* Sem configuração desse segredo. */}
         }
         if(value.matches("(?is).*\\b(?:Bearer|Basic)\\s+[A-Za-z0-9_+/=.-]+.*")

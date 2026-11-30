@@ -187,6 +187,7 @@ class WoobaAirReservationSyncServiceTest {
         Recebimento recebimentoDb = recebimento("1234567890", 2);
         recebimentoDb.setCodgRecebimento(88);
         reservaDb.setRecebimentos(List.of(recebimentoDb));
+        when(recebimentoApi.findByReservaAereoParaSincronizacao(999)).thenReturn(List.of(recebimentoDb));
 
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any(CompanhiaAerea.class)))
                 .thenReturn(reservaDb, reservaDb);
@@ -264,6 +265,7 @@ class WoobaAirReservationSyncServiceTest {
         recebimentoDb.setCodgRecebimento(88);
         recebimentoDb.setValrCancelado(0.0);
         reservaDb.setRecebimentos(List.of(recebimentoDb));
+        when(recebimentoApi.findByReservaAereoParaSincronizacao(999)).thenReturn(List.of(recebimentoDb));
 
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any(CompanhiaAerea.class)))
                 .thenReturn(reservaDb, reservaDb);
@@ -307,6 +309,35 @@ class WoobaAirReservationSyncServiceTest {
     }
 
     @Test
+    void deveRejeitarReservaDeOutraOrigemAntesDeSincronizar() {
+        ReservaAereo db = reservaDb("ABC123", 3);
+        db.setFonte(1);
+        when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any())).thenReturn(db);
+
+        IllegalStateException erro = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.sincronizar(reservaWooba("ABC123", 3)));
+
+        assertTrue(erro.getMessage().contains("outra origem"));
+        verify(reservaAereoApi, never()).criar(any());
+        verify(reservaAereoApi, never()).atualizar(any(), any());
+        org.mockito.Mockito.verifyNoInteractions(recebimentoApi, notificacaoApi);
+    }
+
+    @Test
+    void deveRejeitarPagamentoIdentificadoSomentePorBilhete() {
+        ReservaAereo wooba = reservaWooba("ABC123", 3);
+        wooba.getRecebimentos().get(0).setMensagem("WoobaPaymentType=Customer; WoobaPaymentTicket=1234567890");
+        when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any()))
+                .thenReturn(reservaDb("ABC123", 3));
+
+        IllegalStateException erro = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.sincronizar(wooba));
+
+        assertTrue(erro.getMessage().contains("sem identidade forte"));
+        org.mockito.Mockito.verifyNoInteractions(recebimentoApi);
+    }
+
+    @Test
     void deveIgnorarQuandoAgenciaNaoExiste() {
         ReservaAereo reserva = reservaWooba("ABC123", 1);
         reserva.getCodgAgencia().setCodgAgencia(null);
@@ -337,6 +368,7 @@ class WoobaAirReservationSyncServiceTest {
     private ReservaAereo reservaWooba(String localizador, Integer status) {
         ReservaAereo reserva = new ReservaAereo();
         reserva.setLocalizador(localizador);
+        reserva.setFonte(2);
         reserva.setStatus(status);
         reserva.setDataCriacao(new Date());
         reserva.setDataEmissao(new Date());
@@ -400,7 +432,8 @@ class WoobaAirReservationSyncServiceTest {
         recebimento.setStatus(status);
         recebimento.setDataRecebimento(new Date());
         recebimento.setQtdeParcela(1);
-        recebimento.setMensagem("WoobaPaymentType=Customer; WoobaPaymentTicket=" + ticket);
+        recebimento.setMensagem("WoobaPaymentId=PAYMENT-TEST-1; WoobaPaymentScope=AIR; "
+                + "WoobaPaymentType=Customer; WoobaPaymentTicket=" + ticket);
         return recebimento;
     }
 }

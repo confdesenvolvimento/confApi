@@ -1,6 +1,7 @@
 package com.confApi.mobile;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.mock.env.MockEnvironment;
+
 import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.jwk.*;
@@ -17,7 +18,7 @@ class MobileProofsTest {
     MobilePersistenceFixture f;MobileProofs proofs;MobileSettings settings;
     final String uri="https://fixture.invalid/confApi4/mobile/perfil";
     @BeforeEach void setup() throws Exception {
-        f=new MobilePersistenceFixture();settings=new MobileSettings(new ObjectMapper().createObjectNode());proofs=new MobileProofs(f.repository,settings);
+        f=new MobilePersistenceFixture();settings=new MobileSettings(new MockEnvironment());proofs=new MobileProofs(f.repository,settings);
     }
     String proof(Map<String,Object> overrides,ECKey key) throws Exception {
         var claims=new JWTClaimsSet.Builder().issueTime(Date.from(Instant.now())).jwtID(UUID.randomUUID().toString())
@@ -40,12 +41,51 @@ class MobileProofsTest {
     }
     @Test void claimsMustBindMethodPathNonceTokenTimeAndUniqueId() throws Exception {
         for(Map<String,Object> invalid:List.<Map<String,Object>>of(Map.of("htm","POST"),Map.of("htu",uri+"/other"),Map.of("nonce",token("other-nonce")),
-            Map.of("ath",hash(f.access)),Map.of("ath",MobileProofs.tokenHash("other-token")),Map.of("iat",Date.from(Instant.now().minusSeconds(90))),
-            Map.of("iat",Date.from(Instant.now().plusSeconds(30))),Map.of("jti","short"))) {
+            Map.of("ath",hash(f.access)),Map.of("ath",MobileProofs.tokenHash("other-token")),Map.of("iat",Date.from(Instant.now().minusSeconds(130))),
+            Map.of("iat",Date.from(Instant.now().plusSeconds(130))),Map.of("jti","short"))) {
             String bad=proof(invalid,f.key);assertEquals(401,assertThrows(MobileFailure.class,()->proofs.verify(f.row(),f.access,bad,"GET",uri)).status);
         }
         assertEquals(0,f.count("autenticacao_controle"));
     }
+    @Test void acceptsClockSkewInBothDirectionsInsideTheNewWindow() throws Exception {
+        for (long offset : new long[]{-115, 115}) {
+            String signed = proof(Map.of("iat", Date.from(Instant.now().plusSeconds(offset))), f.key);
+            assertDoesNotThrow(() -> proofs.verify(f.row(), f.access, signed, "GET", uri));
+        }
+        assertEquals(2, f.count("autenticacao_controle"));
+    }
+
+    @Test void allowsOneHourInEitherDirectionAfterTransition() throws Exception {
+        Instant cutoff = MobileProofs.EXPANDED_WINDOW_FROM;
+        assertEquals(120, MobileProofs.timeToleranceAt(cutoff.minusNanos(1)));
+        assertEquals(3600, MobileProofs.timeToleranceAt(cutoff));
+
+        Instant now = cutoff.plusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var expanded = new MobileProofs(f.repository, settings, java.time.Clock.fixed(now, java.time.ZoneOffset.UTC));
+        for (long offset : new long[]{-3600, 3600}) {
+            String signed = proof(Map.of("iat", Date.from(now.plusSeconds(offset))), f.key);
+            assertDoesNotThrow(() -> expanded.verify(f.row(), f.access, signed, "GET", uri));
+        }
+        for (long offset : new long[]{-3601, 3601}) {
+            String signed = proof(Map.of("iat", Date.from(now.plusSeconds(offset))), f.key);
+            assertEquals("PROVA_INVALIDA",
+                    assertThrows(MobileFailure.class, () -> expanded.verify(f.row(), f.access, signed, "GET", uri)).code);
+        }
+    }
+
+    @Test void replayRecordSurvivesTheFullAcceptanceWindow() throws Exception {
+        String signed = proof(Map.of("iat", Date.from(Instant.now().plusSeconds(115))), f.key);
+        proofs.verify(f.row(), f.access, signed, "GET", uri);
+
+        f.repository.purgeExpired(Instant.now().plusSeconds(7200));
+        assertEquals(1, f.count("autenticacao_controle"));
+        assertEquals("PROVA_REUTILIZADA",
+                assertThrows(MobileFailure.class, () -> proofs.verify(f.row(), f.access, signed, "GET", uri)).code);
+
+        f.repository.purgeExpired(Instant.now().plusSeconds(7261));
+        assertEquals(0, f.count("autenticacao_controle"));
+    }
+
     @Test void differentKeyAndModifiedSignatureAreRejected() throws Exception {
         String different=proof(Map.of(),new ECKeyGenerator(Curve.P_256).generate());
         assertEquals(401,assertThrows(MobileFailure.class,()->proofs.verify(f.row(),f.access,different,"GET",uri)).status);
@@ -63,7 +103,7 @@ class MobileProofsTest {
     @Test void httpPrivateUriRequiresExplicitDevelopmentMode() throws Exception {
         String local="http://127.0.0.1:18088/mobile/perfil";String proof=proof(Map.of("htu",local),f.key);
         assertEquals(401,assertThrows(MobileFailure.class,()->proofs.verify(f.row(),f.access,proof,"GET",local)).status);
-        var development=new MobileSettings(new ObjectMapper().createObjectNode().put("development",true));
+        var development=new MobileSettings(new MockEnvironment().withProperty("confianca.mobile.development", "true"));
         new MobileProofs(f.repository,development).verify(f.row(),f.access,proof,"GET",local);
     }
     @Test void replayStoreOutageIs503NotBadCredentials() throws Exception {

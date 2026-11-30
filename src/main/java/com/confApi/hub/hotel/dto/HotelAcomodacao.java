@@ -25,7 +25,8 @@ public class HotelAcomodacao {
     private TarifaHotel tarifaHotel;
     private Integer vagasDisponiveis = 0;
     private Boolean isPrePagamento = false;
-    private Boolean isNaoReembolsavel = false;
+    // null distingue flag omitida de uma confirmacao explicitamente reembolsavel.
+    private Boolean isNaoReembolsavel;
     private String formaPagamento;
     private Integer maximoHospedes = 0;
     private Integer minimoHospedes = 0;

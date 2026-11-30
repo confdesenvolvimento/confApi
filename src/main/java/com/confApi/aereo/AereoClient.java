@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -445,14 +446,19 @@ public class AereoClient {
         validarPesquisaTradicional(request);
         String url = montarUrl(endpoint);
         long inicio = System.currentTimeMillis();
+        String pesquisaId = resultadoEstrito ? UUID.randomUUID().toString() : null;
 
         try {
             ConfAppResp token = confAppService.token();
 
             HttpHeaders headers = defaultHeaders(token.getToken());
+            if (resultadoEstrito) {
+                headers.set("X-Pesquisa-Id", pesquisaId);
+                logPesquisaHubRequest(pesquisaId, url, (PesquisaRequestDTO) request);
+            } else {
+                JsonLogUtil.logRequest(operacao, request);
+            }
             HttpEntity<REQ> entity = new HttpEntity<>(request, headers);
-
-            if (!resultadoEstrito) JsonLogUtil.logRequest(operacao, request);
 
             ResponseEntity<RES> response = restTemplate.exchange(
                     url,
@@ -461,7 +467,11 @@ public class AereoClient {
                     responseType
             );
 
-            if (!resultadoEstrito) JsonLogUtil.logResponse(operacao, response.getBody());
+            if (resultadoEstrito) {
+                logPesquisaHubResponse(pesquisaId, response);
+            } else {
+                JsonLogUtil.logResponse(operacao, response.getBody());
+            }
 
             logTempoExecucao(operacao, inicio);
 
@@ -478,8 +488,9 @@ public class AereoClient {
         } catch (Exception e) {
             if (resultadoEstrito) {
                 String codigo = isTimeout(e) ? "TIMEOUT" : "ERRO_CONSULTA";
-                LOG.log(Level.WARNING, "REMARCACAO_DISPONIBILIDADE_FALHA codigo={0} tipo={1}",
-                        new Object[]{codigo, e.getClass().getSimpleName()});
+                Integer status = e instanceof RestClientResponseException falha ? falha.getRawStatusCode() : null;
+                LOG.log(Level.WARNING, "PESQUISA_HUB_FALHA id={0} http={1} codigo={2} tipo={3}",
+                        new Object[]{pesquisaId, status, codigo, e.getClass().getSimpleName()});
                 throw new ConsultaDisponibilidadeException(codigo);
             }
             tratarErro(operacao, url, inicio, e);
@@ -489,6 +500,37 @@ public class AereoClient {
             throw new ConsultaDisponibilidadeException("RESPOSTA_INVALIDA");
         }
         return retornoPadrao;
+    }
+
+    private void logPesquisaHubRequest(String id, String url, PesquisaRequestDTO pesquisa) {
+        var destino = java.net.URI.create(url);
+        LOG.log(Level.INFO, "PESQUISA_HUB_REQUEST id={0} metodo=POST destino={1} tipo={2} origem={3} destinoIata={4} data={5} adt={6} chd={7} inf={8}",
+                new Object[]{id, destino.getScheme() + "://" + destino.getHost()
+                        + (destino.getPort() < 0 ? "" : ":" + destino.getPort()) + destino.getRawPath(), pesquisa.getTipoPesquisa(),
+                        pesquisa.getAeroportoOrigem() == null ? null : pesquisa.getAeroportoOrigem().getCodigoIata(),
+                        pesquisa.getAeroportoDestino() == null ? null : pesquisa.getAeroportoDestino().getCodigoIata(),
+                        pesquisa.getDataIda() == null ? null : pesquisa.getDataIda().toString(),
+                        pesquisa.getQtdADT(), pesquisa.getQtdCHD(), pesquisa.getQtdINF()});
+    }
+
+    private void logPesquisaHubResponse(String id, ResponseEntity<?> response) {
+        if (!(response.getBody() instanceof List<?> lotes)) {
+            LOG.log(Level.INFO, "PESQUISA_HUB_RESPONSE id={0} http={1} corpo=ausente",
+                    new Object[]{id, response.getStatusCodeValue()});
+            return;
+        }
+        int ofertas = 0, nulos = 0, semTrechos = 0, comErro = 0;
+        for (Object item : lotes) {
+            if (item instanceof PesquisaResponse lote) {
+                if (lote.getException() != null) comErro++;
+                if (lote.getTrechos1() == null) semTrechos++;
+                else ofertas += lote.getTrechos1().size();
+            } else {
+                nulos++;
+            }
+        }
+        LOG.log(Level.INFO, "PESQUISA_HUB_RESPONSE id={0} http={1} lotes={2} nulos={3} semTrechos={4} comErro={5} ofertas={6}",
+                new Object[]{id, response.getStatusCodeValue(), lotes.size(), nulos, semTrechos, comErro, ofertas});
     }
 
     private void validarPesquisaTradicional(Object request) {

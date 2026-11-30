@@ -7,8 +7,6 @@ import com.confApi.chatconfianca.client.ChatConfiancaManagerClient;
 import com.confApi.chatconfianca.service.ChatConfiancaService;
 import com.confApi.chatconfianca.dto.response.SessaoChatResponse;
 import com.confApi.db.confManager.aeroporto.AeroportoService;
-import com.confApi.db.confManager.regraAereaAlteracao.RegraAereaAlteracaoManagerService;
-import com.confApi.db.confManager.regraAereaAlteracao.dto.RegraAereaAlteracaoConsultaRequest;
 import com.confApi.exception.RegraDeNegocioException;
 import com.confApi.hub.aereo.dto.Aeroporto;
 import com.confApi.hub.enumerador.TipoLimite;
@@ -34,15 +32,14 @@ public class ReemissaoAzulService {
     private final ChatConfiancaService usuarios;
     private final AereoClient aereo;
     private final ReemissaoAzulHubClient hub;
-    private final RegraAereaAlteracaoManagerService regras;
     private final AeroportoService aeroportos;
     private final LimitesService limites;
     private final ObjectMapper mapper;
     private static final Set<String> REMOTAS = Set.of("DIVISAO_PENDENTE", "PREPARANDO", "SERVICOS", "CALCULANDO", "COMPARATIVO", "PAGAMENTO", "PROCESSANDO");
     public ReemissaoAzulService(ChatConfiancaManagerClient manager, ChatConfiancaService usuarios, AereoClient aereo,
-            ReemissaoAzulHubClient hub, RegraAereaAlteracaoManagerService regras, AeroportoService aeroportos,
+            ReemissaoAzulHubClient hub, AeroportoService aeroportos,
             LimitesService limites, ObjectMapper mapper) {
-        this.manager = manager; this.usuarios = usuarios; this.aereo = aereo; this.hub = hub; this.regras = regras; this.aeroportos = aeroportos; this.limites = limites; this.mapper = mapper;
+        this.manager = manager; this.usuarios = usuarios; this.aereo = aereo; this.hub = hub; this.aeroportos = aeroportos; this.limites = limites; this.mapper = mapper;
     }
 
     public ObjectNode iniciar(ObjectNode pedido) {
@@ -89,12 +86,18 @@ public class ReemissaoAzulService {
         for (JsonNode trecho : trechos) {
             boolean futuro = LocalDateTime.parse(trecho.path("partida").asText()).isAfter(LocalDateTime.now(ZoneId.of("America/Sao_Paulo")));
             ((ObjectNode) trecho).put("elegivel", futuro); possuiFuturo |= futuro;
-            if (futuro) politicas.add(consultarRegra(trecho, reserva));
-            else politicas.addObject().put("trechoIndice", trecho.path("indice").asInt()).put("mensagem", "Trecho utilizado ou em no-show: indisponivel para reemissao automatica.");
+            ObjectNode politica = politicas.addObject().put("trechoIndice", trecho.path("indice").asInt());
+            if (!futuro) {
+                politica.put("mensagem", "Trecho utilizado ou em no-show: indisponivel para reemissao automatica.");
+                continue;
+            }
+            politica.put("mercado", classificarMercado(trecho));
+            politica.put("mensagem", "A Azul valida a alteração e calcula as multas e diferenças tarifárias. Confira os valores no comparativo antes de confirmar.");
+            politica.putObject("regra").put("tituloUsuario", "Condições de remarcação Azul");
         }
         exigir(possuiFuturo, 409, "Nenhum trecho futuro elegivel. Solicite analise ao atendimento.");
         dados.put("politicaVersao", UUID.randomUUID().toString());
-        dados.put("mensagem", "A reemissao inclui todos os passageiros dos trechos escolhidos. Confira as regras e aceite para continuar.");
+        dados.put("mensagem", "A reemissão inclui todos os passageiros dos trechos escolhidos. Confira as condições para continuar.");
         dados.set("selecionados", mapper.createArrayNode()); dados.set("escolhas", mapper.createArrayNode());
         dados.set("eventos", mapper.createArrayNode());
         dados.put("envioFinalRegistrado", false).put("confirmadaAzul", false);
@@ -119,6 +122,9 @@ public class ReemissaoAzulService {
     public ObjectNode executar(String id, String acao, ObjectNode pedido) {
         SessaoChatResponse sessao = sessao(pedido);
         SessaoTemporaria temporaria = sessoes.get(UUID.fromString(id).toString());
+        if (temporaria == null && "consultar".equals(acao) && pedido.path("reservaId").canConvertToInt()) {
+            return iniciar(pedido);
+        }
         exigir(temporaria != null, 409, "A simulacao expirou. Reabra a reserva; confira o historico se a reemissao ja foi enviada.");
         synchronized (temporaria) {
             ReemissaoAzulRegistro r = mapper.convertValue(temporaria.registro, ReemissaoAzulRegistro.class);
@@ -183,9 +189,6 @@ public class ReemissaoAzulService {
             }
             exigir(indices.size() > 0 && indices.size() <= 2, 400, "Selecione ida, volta ou ida e volta.");
             List<Integer> ordenados = new ArrayList<>(); indices.forEach(i -> ordenados.add(i.intValue())); Collections.sort(ordenados);
-            for (JsonNode politica : dados.path("politicas")) {
-                if (politica.path("regra").path("exigeRemarcacaoConjunta").asBoolean()) exigir(ordenados.size() == dados.path("original").path("trechos").size(), 409, "A politica exige a troca de ida e volta juntas.");
-            }
             dados.set("selecionados", mapper.valueToTree(ordenados)); dados.putArray("escolhas"); dados.put("ordem", 0);
             return visualizar(salvar(r, dados, "PESQUISA"));
         }
@@ -249,11 +252,6 @@ public class ReemissaoAzulService {
         if ("preparar".equals(acao)) {
             etapa(r, "SERVICOS_OPCAO"); JsonNode reservaAtual = validarReserva(r.getReservaId(), r.getCodgAgencia());
             reconciliarAntesDaCotacao(r, dados, reservaAtual);
-            for (JsonNode escolha : dados.path("escolhas")) {
-                ObjectNode regraAtual = consultarRegra(escolha.path("original"), reservaAtual);
-                JsonNode aceita = dados.path("politicas").get(escolha.path("original").path("indice").asInt()).path("regra");
-                exigir(regraAtual.path("regra").path("id").asText().equals(aceita.path("id").asText()) && regraAtual.path("regra").path("dataAtualizacao").asText().equals(aceita.path("dataAtualizacao").asText()), 409, "A politica foi atualizada. Encerre esta solicitacao e aceite as novas condicoes antes de continuar.");
-            }
             ObjectNode consulta = pedidoHub(r); consulta.set("pedido", montarPedido(dados, r.getLocalizador())); consulta.put("buscarServicos", pedido.path("adicionarServicos").asBoolean());
             consulta.set("originalEsperada", dados.get("original"));
             r = salvar(r, dados, "PREPARANDO");
@@ -277,7 +275,7 @@ public class ReemissaoAzulService {
                     409, "Os valores da reserva mudaram desde o aceite. Confira a reserva antes de concluir a reemissao.");
             BigDecimal valor = dados.path("valorAprovado").decimalValue();
             JsonNode pagamento = pedido.path("pagamento");
-            int forma = pagamento.path("formaDePagamento").asInt();
+            int forma = valor.signum() == 0 ? 1 : pagamento.path("formaDePagamento").asInt();
             if (valor.signum() > 0) {
                 exigir(forma == 1 || forma == 2, 400, "Selecione uma forma de pagamento disponivel.");
                 if (forma == 1) exigir(faturado(sessao, valor), 409, "Limite faturado indisponivel ou insuficiente.");
@@ -291,7 +289,10 @@ public class ReemissaoAzulService {
             exigir(disponibilidadeFinal != null && disponibilidadeFinal.path("disponivel").asBoolean(), 409,
                     "Existe uma tentativa anterior sem reconciliacao financeira. Reabra a reemissao para conferir os pagamentos na Azul antes de uma nova cotacao.");
             JsonNode autorizacao;
-            try { autorizacao = manager.post(BASE + "/" + r.getReservaId() + "/solicitar", r, JsonNode.class); }
+            dados.put("formaPagamento", forma).put("parcelas", forma == 2 ? pagamento.path("parcelas").asInt(1) : 1);
+            ReemissaoAzulRegistro autorizacaoLocal = mapper.convertValue(r, ReemissaoAzulRegistro.class);
+            autorizacaoLocal.setDadosJson(dados.toString());
+            try { autorizacao = manager.post(BASE + "/" + r.getReservaId() + "/solicitar", autorizacaoLocal, JsonNode.class); }
             catch (RegraDeNegocioException ex) {
                 if (ex.getStatus() == 409) throw erro(409, "Outra tentativa desta reserva esta pendente no historico. Atualize o andamento antes de enviar novo pagamento.");
                 throw ex;
@@ -300,7 +301,7 @@ public class ReemissaoAzulService {
                     "Nao foi possivel confirmar o envio da reemissao. Confira o historico antes de tentar novamente.");
             dados.put("envioFinalRegistrado", true);
             // Dados financeiros trafegam apenas nesta requisicao, sem integrar a sessao nem o historico.
-            dados.put("formaPagamento", forma); dados.put("parcelas", forma == 2 ? pagamento.path("parcelas").asInt(1) : 1); r = salvar(r, dados, "PROCESSANDO");
+            r = salvar(r, dados, "PROCESSANDO");
             return chamadaRemota(r, dados, "concluir", consulta, "CONCLUIDA", "confirmacao");
         }
         if ("voltar".equals(acao)) {
@@ -428,18 +429,22 @@ public class ReemissaoAzulService {
         ObjectNode dados = dados(r);
         try {
             ReemissaoAzulRegistro contexto = mapper.convertValue(r, ReemissaoAzulRegistro.class);
-            ObjectNode dadosManager = dados.deepCopy();
-            for (JsonNode escolha : dadosManager.path("escolhas")) for (JsonNode segmento : escolha.path("voo").path("voos")) {
-                LocalDateTime partida = dataVoo(segmento, true), chegada = dataVoo(segmento, false);
-                ((ObjectNode) segmento).put("dataPartida", partida.toString()).put("horaPartida", partida.toLocalTime().toString());
-                ((ObjectNode) segmento).put("dataChegada", chegada.toString()).put("horaChegada", chegada.toLocalTime().toString());
-            }
-            contexto.setDadosJson(dadosManager.toString());
-            JsonNode resposta = manager.post(BASE + "/" + r.getReservaId() + "/sincronizar", contexto, JsonNode.class);
-            exigir(resposta != null && resposta.path("sincronizada").asBoolean(), 503, "Atualizacao local pendente.");
+            sincronizarNoManager(contexto, dados);
         } catch (RuntimeException ex) { ObjectNode v = visualizar(r); v.put("mensagem", "A Azul confirmou a reemissao. A atualizacao dos registros locais esta pendente; use Atualizar andamento para concluir, sem repetir a cobranca."); return v; }
         dados.put("mensagem", "Reemissao confirmada pela Azul. Reserva e pagamento registrados.");
         return visualizar(salvar(r, dados, "CONCLUIDA"));
+    }
+
+    private void sincronizarNoManager(ReemissaoAzulRegistro contexto, ObjectNode dados) {
+        ObjectNode dadosManager = dados.deepCopy();
+        for (JsonNode escolha : dadosManager.path("escolhas")) for (JsonNode segmento : escolha.path("voo").path("voos")) {
+            LocalDateTime partida = dataVoo(segmento, true), chegada = dataVoo(segmento, false);
+            ((ObjectNode) segmento).put("dataPartida", partida.toString()).put("horaPartida", partida.toLocalTime().toString());
+            ((ObjectNode) segmento).put("dataChegada", chegada.toString()).put("horaChegada", chegada.toLocalTime().toString());
+        }
+        contexto.setDadosJson(dadosManager.toString());
+        JsonNode resposta = manager.post(BASE + "/" + contexto.getReservaId() + "/sincronizar", contexto, JsonNode.class);
+        exigir(resposta != null && resposta.path("sincronizada").asBoolean(), 503, "Atualizacao local pendente.");
     }
     private ObjectNode consultar(ReemissaoAzulRegistro r) {
         ObjectNode dadosAtuais = dados(r);
@@ -553,7 +558,7 @@ public class ReemissaoAzulService {
         }
         JsonNode resultado = null;
         if (dados.hasNonNull("operacaoAnteriorId")) {
-            ObjectNode pedido = mapper.createObjectNode().put("localizador", r.getLocalizador()).put("operacaoId", dados.path("operacaoAnteriorId").asText());
+            ObjectNode pedido = pedidoHub(r).put("operacaoId", dados.path("operacaoAnteriorId").asText());
             try { resultado = hub.executar("consultar-resultado", pedido); }
             catch (RuntimeException ex) { /* A reserva consultada continua visivel, sem atribuir sucesso a tentativa. */ }
         }
@@ -563,6 +568,10 @@ public class ReemissaoAzulService {
                 && resultado.path("valorPago").isNumber() && resultado.path("valorPago").decimalValue().signum() >= 0
                 && confirmacaoCorrespondeAConsulta(resultado.path("original"), consulta.path("reserva"))) {
             dados.put("confirmadaAzul", true); dados.set("confirmacao", resultado);
+            if (sincronizarAcompanhamento(r, dados, resultado)) {
+                dados.put("somenteAcompanhamento", false).put("mensagem", "Reemissao confirmada pela Azul. Reserva e pagamento registrados.");
+                return visualizar(registrarAcompanhamento(r, dados, "CONCLUIDA"));
+            }
             dados.put("mensagem", "A Azul confirmou a reemissao desta operacao e o itinerario foi conferido na consulta atual. A atualizacao dos registros locais esta pendente de conferencia.");
             return visualizar(registrarAcompanhamento(r, dados, "CONFIRMADA_FORNECEDOR"));
         }
@@ -580,6 +589,22 @@ public class ReemissaoAzulService {
         }
         dados.put("mensagem", "A Azul retornou a reserva atual, mas nao foi possivel comprovar a reemissao da tentativa anterior. Confira o itinerario consultado abaixo.");
         return visualizar(registrarAcompanhamento(r, dados, "CONFERENCIA"));
+    }
+
+    private boolean sincronizarAcompanhamento(ReemissaoAzulRegistro r, ObjectNode dados, JsonNode confirmacao) {
+        String id = dados.path("operacaoAnteriorId").asText();
+        try {
+            JsonNode gravado = manager.get(BASE + "/" + r.getReservaId() + "/contexto/" + id, JsonNode.class);
+            if (gravado == null || !gravado.isObject() || !gravado.path("confirmacao").equals(confirmacao)
+                    || !r.getLocalizador().equals(gravado.path("localizador").asText())
+                    || gravado.path("codgAgencia").asInt() != r.getCodgAgencia() || gravado.path("codgUsuario").asInt() <= 0) return false;
+            ReemissaoAzulRegistro contexto = mapper.convertValue(r, ReemissaoAzulRegistro.class);
+            contexto.setId(id); contexto.setStatus("SINCRONIZANDO"); contexto.setCodgUsuario(gravado.path("codgUsuario").asInt());
+            sincronizarNoManager(contexto, (ObjectNode) gravado);
+            return true;
+        } catch (RuntimeException ex) {
+            return false;
+        }
     }
 
     private JsonNode atualizarConsultaFornecedor(ReemissaoAzulRegistro r, ObjectNode dados) {
@@ -652,26 +677,13 @@ public class ReemissaoAzulService {
         }
         return total;
     }
-    private ObjectNode consultarRegra(JsonNode trecho, JsonNode reserva) {
-        RegraAereaAlteracaoConsultaRequest rq = new RegraAereaAlteracaoConsultaRequest(); rq.setCompanhia("AD");
+    private String classificarMercado(JsonNode trecho) {
         Set<String> nacionais = aeroportos.findIatasAeroportosNacionais();
-        exigir(nacionais != null && !nacionais.isEmpty(), 503, "Nao foi possivel validar o mercado da reserva. Tente novamente.");
-        String mercado = nacionais.contains(trecho.path("origem").asText()) && nacionais.contains(trecho.path("destino").asText()) ? "NACIONAL" : "INTERNACIONAL";
-        rq.setMercado(mercado); rq.setFamiliaTarifaria(trecho.path("familia").asText()); rq.setCodigoTarifario(trecho.path("baseTarifaria").asText(trecho.path("familia").asText())); rq.setClasseReserva(trecho.path("classe").asText(null)); rq.setTipoEvento("REMARCACAO"); rq.setMomento("ANTES_EMBARQUE"); rq.setExigirRegraAprovada(true); rq.setValidadeMaximaDias(90);
-        if (reserva.hasNonNull("dataEmissao")) rq.setDataEmissaoReserva(mapper.convertValue(reserva.get("dataEmissao"), Date.class));
-        var regra = regras.consultar(rq);
-        if (regra != null && Set.of("NAO_ENCONTRADO", "REGRA_NAO_HOMOLOGADA").contains(Objects.toString(regra.getStatus(), ""))) {
-            // Continuidade temporaria enquanto o link da regra nao foi disponibilizado.
-            // Nao representa uma regra aprovada nem determina multas ou isencoes.
-            ObjectNode politica = mapper.createObjectNode().put("status", "PENDENTE_LINK").put("pendenteLink", true)
-                    .put("mercado", mercado).put("trechoIndice", trecho.path("indice").asInt())
-                    .put("mensagem", "Multas e diferencas tarifarias serao confirmadas pela Azul no comparativo, antes da confirmacao final.");
-            politica.putObject("regra").put("tituloUsuario", "Link da regra pendente")
-                    .put("descricaoUsuario", "O link com a regra de reemissao sera disponibilizado posteriormente. Por enquanto, voce pode continuar a simulacao.");
-            return politica;
-        }
-        exigir(regra != null && regra.getStatus() != null && regra.getStatus().startsWith("PERMITIDA") && regra.getRegra() != null && Boolean.TRUE.equals(regra.getRegra().getPermiteAlteracao()), 409, regra == null ? "Politica de reemissao indisponivel." : regra.getMensagem());
-        ObjectNode politica = mapper.valueToTree(regra); politica.put("mercado", mercado); politica.put("trechoIndice", trecho.path("indice").asInt()); return politica;
+        exigir(nacionais != null && !nacionais.isEmpty(), 503,
+                "Nao foi possivel validar o mercado da reserva. Tente novamente.");
+        boolean nacional = nacionais.contains(trecho.path("origem").asText())
+                && nacionais.contains(trecho.path("destino").asText());
+        return nacional ? "NACIONAL" : "INTERNACIONAL";
     }
     private boolean faturado(SessaoChatResponse sessao, BigDecimal valor) {
         try {
@@ -793,12 +805,8 @@ public class ReemissaoAzulService {
             case "DIVISAO_PENDENTE" -> "Divisao autorizada; resultado acompanhado sem repeticao automatica.";
             case "POLITICA" -> dados.path("reiniciadaSemConfirmacao").asBoolean()
                     ? "Simulacao reiniciada apos consulta na Azul sem confirmacao da tentativa anterior. Novo aceite e nova aprovacao de valores obrigatorios."
-                    : politicaPendente(dados)
-                    ? "Simulacao aberta; link da regra pendente e continuidade disponivel."
-                    : "Simulacao de alteracao aberta; politica apresentada.";
-            case "TRECHOS" -> politicaPendente(dados)
-                    ? "Usuario ciente de que o link da regra sera disponibilizado; continuidade da simulacao autorizada."
-                    : "Politica de alteracao aceita pelo usuario.";
+                    : "Simulacao de alteracao aberta. Condicoes da Azul apresentadas.";
+            case "TRECHOS" -> "Ciencia das condicoes da Azul registrada pelo usuario.";
             case "PESQUISA" -> "Trechos selecionados para pesquisa de novos voos.";
             case "RESULTADOS" -> "Pesquisa de voos realizada para " + dados.path("dataPesquisa").asText() + ".";
             case "SELECAO" -> "Novos voos selecionados: " + resumoEscolhas(dados);
@@ -828,10 +836,6 @@ public class ReemissaoAzulService {
         String resumo = String.join("; ", escolhas);
         return resumo.length() > 800 ? resumo.substring(0, 800) + "..." : resumo;
     }
-    private boolean politicaPendente(ObjectNode dados) {
-        for (JsonNode politica : dados.path("politicas")) if (politica.path("pendenteLink").asBoolean()) return true;
-        return false;
-    }
     private void registrarFalhaAzul(ObjectNode dados, JsonNode resposta) {
         if (resposta == null) return;
         for (String campo : List.of("etapaAzul", "codigoFalha", "httpStatusAzul", "pagamentoEnviado", "pagamentoConfirmado", "checkoutEnviado")) {
@@ -847,9 +851,15 @@ public class ReemissaoAzulService {
                 && resposta.path("pagamentoConfirmado").isBoolean() && !resposta.path("pagamentoConfirmado").asBoolean()
                 && resposta.path("checkoutEnviado").isBoolean() && !resposta.path("checkoutEnviado").asBoolean();
     }
-    private ObjectNode visualizar(ReemissaoAzulRegistro r) { ObjectNode v = dados(r).deepCopy(); v.put("id", r.getId()).put("versao", r.getVersao()).put("status", r.getStatus()).put("localizador", r.getLocalizador()).put("reservaId", r.getReservaId()).put("expiraEm", r.getExpiraEm().toString()); return v; }
+    private ObjectNode visualizar(ReemissaoAzulRegistro r) {
+        ObjectNode v = dados(r).deepCopy();
+        v.put("id", r.getId()).put("versao", r.getVersao()).put("status", r.getStatus()).put("localizador", r.getLocalizador())
+                .put("reservaId", r.getReservaId()).put("expiraEm", r.getExpiraEm().toString());
+        v.put("politicaImpedeEfetivacao", false);
+        return v;
+    }
     private ObjectNode dados(ReemissaoAzulRegistro r) { try { return (ObjectNode) mapper.readTree(r.getDadosJson()); } catch (Exception ex) { throw erro(500, "Registro da solicitacao indisponivel."); } }
-    private ObjectNode pedidoHub(ReemissaoAzulRegistro r) { return mapper.createObjectNode().put("localizador", r.getLocalizador()).put("operacaoId", r.getId()); }
+    private ObjectNode pedidoHub(ReemissaoAzulRegistro r) { return mapper.createObjectNode().put("localizador", r.getLocalizador()).put("operacaoId", r.getId()).put("reservaId", r.getReservaId()); }
     private JsonNode trechoAtual(ObjectNode d) { return d.path("original").path("trechos").get(d.path("selecionados").get(d.path("ordem").asInt()).intValue()); }
     private JsonNode item(JsonNode lista, int indice) { exigir(lista.isArray() && indice >= 0 && indice < lista.size(), 400, "Selecao invalida ou expirada."); return lista.get(indice); }
     private static int inteiro(JsonNode n, String key) { exigir(n.path(key).isIntegralNumber() && n.path(key).canConvertToInt(), 400, "Campo obrigatorio: " + key); return n.path(key).intValue(); }

@@ -15,7 +15,7 @@ public class DeviceManagerRelay {
         return forward(path,method,body,request.getHeader("Authorization"),key);
     }
     protected Object forward(String path,String method,JsonNode body,String authorization,String key) {
-        return V2.request(V2.setting("AUTH_V2_MANAGER_URL"),path,method,body,authorization,key);
+        return V2.request(V2.managerUrl(),path,method,body,authorization,key);
     }
     private String id(String id){if(id==null||!id.matches("[A-Za-z0-9_-]{1,128}"))throw new V2.Failure(400);return id;}
     private String enrollment(String id){return "/internal/v2/dispositivos/solicitacoes/"+id(id);}

@@ -6,7 +6,6 @@ import com.nimbusds.jose.jwk.*;
 import com.nimbusds.jwt.*;
 import java.net.*;
 import java.net.http.*;
-import java.nio.file.*;
 import java.time.*;
 import java.util.*;
 import java.security.*;
@@ -16,6 +15,34 @@ public final class V2 {
  public static class Failure extends RuntimeException { public final int status; public Failure(int status){super("AUTH_V2_"+status);this.status=status;} }
  public record Actor(String id,Set<String> scopes,JWTClaimsSet claims) { public void require(String scope){if(!scopes.contains(scope))throw new Failure(403);} }
  public static String setting(String name){return System.getProperty(name,System.getenv().getOrDefault(name,""));}
+ public static String managerUrl() {
+  return serviceUrl("AUTH_V2_MANAGER_URL", com.confApi.config.UrlConfig.URL_CONFIANCA_MANAGER);
+ }
+ private static String serviceUrl(String key, String packaged) {
+  String configured = setting(key);
+  return withoutTrailingSlash(configured.isBlank() ? packaged : configured.strip());
+ }
+ private static String withoutTrailingSlash(String url) {
+  return url == null ? "" : url.replaceAll("/+$", "");
+ }
+ private static boolean localService(String base) {
+  String normalized = withoutTrailingSlash(base);
+  return normalized.equals(withoutTrailingSlash(com.confApi.config.UrlConfig.URL_CONFIANCA_MANAGER));
+ }
+ private static URI requestUri(String base, String route) {
+  URI origin = URI.create(base);
+  if (origin.getHost() == null || origin.getRawUserInfo() != null || origin.getRawQuery() != null
+      || origin.getRawFragment() != null || !route.startsWith("/") || route.startsWith("//")) {
+   throw new Failure(503);
+  }
+  boolean local = "http".equals(origin.getScheme())
+      && Set.of("localhost", "127.0.0.1", "[::1]").contains(origin.getHost())
+      && localService(base);
+  if (!"https".equals(origin.getScheme()) && !local) throw new Failure(503);
+  URI uri = URI.create(withoutTrailingSlash(base) + route);
+  if (uri.getRawQuery() != null || uri.getRawFragment() != null) throw new Failure(503);
+  return uri;
+ }
  public static boolean enabled(){return "true".equalsIgnoreCase(setting("AUTH_V2_ENABLED"));}
  public static String random(){byte[] b=new byte[32];new SecureRandom().nextBytes(b);return Base64.getUrlEncoder().withoutPadding().encodeToString(b);}
  public static String hash(String value){try{return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
@@ -31,9 +58,15 @@ public final class V2 {
   }catch(Failure e){throw e;}catch(Exception e){throw new Failure(401);}
  }
  public static void operator(Actor actor){try{if(!"OPERATOR".equals(actor.claims().getStringClaim("token_use"))||!actor.claims().getStringListClaim("amr").contains("mfa")||actor.claims().getLongClaim("auth_time")<Instant.now().minusSeconds(300).getEpochSecond()||actor.claims().getLongClaim("auth_time")>Instant.now().plusSeconds(5).getEpochSecond())throw new Failure(403);}catch(Exception e){throw new Failure(403);}}
- public static String token(String fileSetting){try{String token=Files.readString(Path.of(setting(fileSetting))).trim();if(token.isBlank()||token.contains("\n")||token.contains("\r"))throw new Failure(503);return "Bearer "+token;}catch(Exception e){throw new Failure(503);}}
+ public static String token(String settingName) {
+  String token = setting(settingName).strip();
+  if (token.isEmpty() || token.length() > 8185 || token.chars().anyMatch(c -> c <= 32 || c >= 127)) {
+   throw new Failure(503);
+  }
+  return "Bearer " + token;
+ }
  public static JsonNode request(String base,String route,String method,Object body,String authorization,String idempotency){
-  try {URI uri=URI.create(base+route);if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||uri.getQuery()!=null)throw new Failure(503);
+  try {URI uri=requestUri(base,route);
    var b=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(8)).header("Accept","application/json").header("Authorization",authorization).header("Content-Type","application/json");
    if(idempotency!=null)b.header("Idempotency-Key",idempotency);
    b.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));

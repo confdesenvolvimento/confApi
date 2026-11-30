@@ -142,9 +142,19 @@ class AereoClientV2MigrationTest {
             .andRespond(withSuccess("{\"reservas\":[{\"localizador\":\"ABC123\"}]}",MediaType.APPLICATION_JSON));
         entrada.setStatusReserva("Emitida");
         PassageiroModel passageiro=new PassageiroModel();
+        passageiro.setNome("PASSAGEIRO");
+        passageiro.setSobrenome("TESTE");
         BilheteModel bilhete=new BilheteModel(); bilhete.setNumeroBilhete("9990000000001"); bilhete.setStatus(1);
         passageiro.setBilhetes(List.of(bilhete)); entrada.setPassageiros(List.of(passageiro));
         when(conversor.convertToReservaAereoModel(any(),eq(entrada),eq(true))).thenAnswer(call -> { entrada.setStatusReserva("Emitida"); entrada.setPassageiros(List.of(passageiro)); return entrada; });
+        server.expect(org.springframework.test.web.client.ExpectedCount.twice(),
+                requestTo("http://fixture/manager/reservaAereo/localizador/ABC123"))
+            .andRespond(withSuccess("""
+                {"codgReservaAereo":77,"status":1,"localizador":"ABC123","passageiros":[
+                   {"codgPassageiro":88,"nomePassageiro":"PASSAGEIRO","sobrenomePassageiro":"TESTE",
+                    "bilhetes":[{"numrBilhete":"999-0000000001","status":1}]}
+                ]}
+                """,MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://fixture/manager/reservaAereo/emitir/77"))
             .andExpect(method(HttpMethod.PUT)).andRespond(withServerError());
         HttpHeaders headers=new HttpHeaders();headers.set("X-Antifraude-Operacao","fixture-operation");

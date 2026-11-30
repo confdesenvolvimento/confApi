@@ -1,44 +1,46 @@
 package com.confApi.mobile;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import java.net.URI;
-import java.io.InputStream;
-import java.nio.file.*;
 import java.util.*;
 
-/** Segredos lidos somente pelo servidor, fora do projeto e dos artefatos mobile. */
+/** Configuração do gateway mobile carregada pelo Spring no servidor. */
 @Component
 public class MobileSettings {
-    private final JsonNode config;
-    public MobileSettings() {
-        this(read());
+    private final Environment properties;
+
+    public MobileSettings(Environment properties) {
+        this.properties = properties;
     }
-    MobileSettings(JsonNode config) { this.config=config; }
-    private static JsonNode read() {
-        String configured=System.getProperty("confianca.mobile.config",System.getenv("CONFIANCA_MOBILE_CONFIG"));
-        return readConfiguration(configured,Path.of(System.getProperty("user.home"),".confianca","confapi-mobile.json"),
-                MobileSettings.class.getResourceAsStream("/confapi-mobile.json"));
+
+    boolean enabled() {
+        return properties.getProperty("confianca.mobile.enabled", Boolean.class, false);
     }
-    static JsonNode readConfiguration(String configured,Path legacyDefault,InputStream bundled) {
-        try (InputStream resource=bundled) {
-            ObjectMapper json=new ObjectMapper();
-            if(configured!=null) {
-                Path file=Path.of(configured);
-                return Files.isRegularFile(file)?json.readTree(Files.readAllBytes(file)):json.createObjectNode();
-            }
-            if(resource!=null)return json.readTree(resource);
-            return Files.isRegularFile(legacyDefault)?json.readTree(Files.readAllBytes(legacyDefault)):json.createObjectNode();
-        }
-        catch(Exception failure) { throw new IllegalStateException("Configuração privada do mobile inválida"); }
+
+    boolean development() {
+        return properties.getProperty("confianca.mobile.development", Boolean.class, false);
     }
-    boolean enabled() { return config.path("enabled").asBoolean(false); }
-    boolean development() { return config.path("development").asBoolean(false); }
-    String secret(String key) { String value=config.path(key).asText(""); if(value.isBlank())throw new MobileFailure(503,"CONFIGURACAO_INDISPONIVEL");return value; }
-    String initial(String service) { return validate(config.path("services").path(service).asText("")); }
+
+    String secret(String key) {
+        String value = properties.getProperty("confianca.mobile." + key, "");
+        if (value.isBlank()) throw new MobileFailure(503, "CONFIGURACAO_INDISPONIVEL");
+        return value;
+    }
+
+    String initial(String service) {
+        return validate(properties.getProperty("confianca.mobile.services." + service, ""));
+    }
+
+    String emailSendUrl() {
+        String value = properties.getProperty("confianca.mobile.email-send-url", "");
+        if (value.isBlank()) throw new MobileFailure(503, "CONFIGURACAO_INDISPONIVEL");
+        validate(value);
+        return value;
+    }
+
     String productionDestination(String service) {
-        String value=config.path("productionServices").path(service).asText("");
+        String value = properties.getProperty("confianca.mobile.production-services." + service, "");
         if(value.isBlank())return null;
         if(!allowedProductionOrigin(value))throw new MobileFailure(503,"DESTINO_NAO_AUTORIZADO");
         return validate(value);
@@ -54,7 +56,10 @@ public class MobileSettings {
     }
     boolean allowedProductionOrigin(String value) {
         String origin=URI.create(validate(value)).getAuthority();
-        for(JsonNode allowed:config.path("allowedProductionHosts"))if(allowed.asText().equalsIgnoreCase(origin))return true;
+        String hosts = properties.getProperty("confianca.mobile.allowed-production-hosts", "");
+        for (String allowed : hosts.split(",")) {
+            if (allowed.trim().equalsIgnoreCase(origin)) return true;
+        }
         return false;
     }
     static boolean local(String host) {
