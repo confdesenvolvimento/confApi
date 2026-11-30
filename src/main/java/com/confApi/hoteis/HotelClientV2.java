@@ -26,7 +26,9 @@ import com.confApi.hub.hotel.dto.ReservasHotelRs;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.sql.Timestamp;
 import java.text.SimpleDateFormat;
@@ -42,7 +44,6 @@ public class HotelClientV2 {
     @Autowired private HotelSearchService pesquisaAtual;
     private final MarkupService markupService;
     private final CambioService cambioService;
-    private static final double CAMBIO_PADRAO = 8.0;
 
     @Autowired
     private CacheHotelService cacheHotelService;
@@ -67,6 +68,16 @@ public class HotelClientV2 {
 
         ReservarRequestFront reqBanco = new ReservarRequestFront(hotelPreReserva);
         boolean omnibees = SISTEMA_OMNIBEES.equals(hotelPreReserva.getHotel().getCodigoSistema());
+        Map<String, Double> cotacoes = CambioHotel.validarReserva(reqBanco, cambioService);
+        for (HotelAcomodacao acomodacao : hotelPreReserva.getAcomodacao()) {
+            TarifaHotel tarifa = acomodacao.getTarifaHotel();
+            if (CambioHotel.rest8(tarifa.getReferenciaOfertaOmnibees())
+                    && !Objects.equals(cotacoes.get(tarifa.getMoeda()), tarifa.getCambio())) {
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "A cotação da tarifa Omnibees REST mudou. Faça uma nova pesquisa.");
+            }
+        }
         HotelReserva reserva = reservarNoFornecedor(reqBanco, omnibees);
         if (reserva == null || reserva.getReservasHotelRsList() == null || reserva.getReservasHotelRsList().size() != 1
                 || reserva.getReservasHotelRsList().get(0) == null
@@ -151,53 +162,9 @@ public class HotelClientV2 {
         return "Cancelado com sucesso!";
     }
 
-    public void aplicarCambioHoteis(List<HotelResponse> hotelResponse, List<Cambio> cambioList) {
-        if (hotelResponse == null || hotelResponse.isEmpty()) return;
-
-        Map<String, Double> cambioPorMoeda = buildCambioPorMoeda(cambioList);
-
-        for (HotelResponse h : hotelResponse) {
-            if (h == null || h.getQuartoPesquisa() == null) continue;
-
-            for (QuartoPesquisa quartoPesquisa : h.getQuartoPesquisa()) {
-                if (quartoPesquisa == null || quartoPesquisa.getAcomodacoes() == null) continue;
-
-                for (HotelAcomodacao ha : quartoPesquisa.getAcomodacoes()) {
-                    if (ha == null || ha.getTarifaHotel() == null) continue;
-
-                    String moeda = ha.getTarifaHotel().getMoeda();
-
-                    double cotacao = resolveCotacao(moeda, cambioPorMoeda);
-                    ha.getTarifaHotel().setCambio(cotacao);
-                }
-            }
-        }
+    public List<HotelResponse> aplicarCambioHoteis(List<HotelResponse> hoteis, List<Cambio> cambios) {
+        return CambioHotel.aplicar(hoteis, cambios);
     }
-    private Map<String, Double> buildCambioPorMoeda(List<Cambio> cambioList) {
-        if (cambioList == null || cambioList.isEmpty()) return Collections.emptyMap();
-
-        Map<String, Double> map = new HashMap<>();
-        for (Cambio c : cambioList) {
-            if (c == null || c.getMoeda() == null) continue;
-            String sigla = c.getMoeda().getSigla();
-            if (sigla == null || sigla.isBlank()) continue;
-
-            // Se vier repetido, mantém o primeiro (ou troque pra sobrescrever se preferir)
-            map.putIfAbsent(sigla.trim().toUpperCase(Locale.ROOT), c.getValorCotacao());
-        }
-        return map;
-    }
-
-    private double resolveCotacao(String moeda, Map<String, Double> cambioPorMoeda) {
-        // regra: se moeda for null/vazia -> 8.0
-        if (moeda == null || moeda.isBlank()) return CAMBIO_PADRAO;
-
-        Double cot = cambioPorMoeda.get(moeda.trim().toUpperCase(Locale.ROOT));
-        // se não achou a moeda na lista, aplica padrão também (opcional, mas recomendo)
-        return (cot != null ? cot : CAMBIO_PADRAO);
-    }
-
-
     private void calcularValoresComMarkup(TarifaHotel tarifaHotel, Double markup, Integer qtdNoites) {
         if (tarifaHotel == null) {
             return;
