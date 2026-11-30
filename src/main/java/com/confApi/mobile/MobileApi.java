@@ -83,7 +83,7 @@ public class MobileApi {
             }
             if("hub".equals(service)&&path.equals("api/plantao/senha")&&!session.login.equalsIgnoreCase(input.path("login").asText()))throw new MobileFailure(403,"USUARIO_DIVERGENTE");
             if("cservice".equals(service)&&path.contains("gerartoken/")) {
-                var fixed=MobileUpstream.JSON.createObjectNode();fixed.put("usuarioLogin",upstream.settings.secret("cserviceLogin"));fixed.put("usuarioSenha",upstream.settings.secret("cservicePassword"));fixed.put("usuarioLoginAcesso",session.login);body=MobileUpstream.JSON.writeValueAsBytes(fixed);
+                var fixed=MobileUpstream.JSON.createObjectNode();fixed.put("usuarioLogin",upstream.settings.secret("cservice-login"));fixed.put("usuarioSenha",upstream.settings.secret("cservice-password"));fixed.put("usuarioLoginAcesso",session.login);body=MobileUpstream.JSON.writeValueAsBytes(fixed);
             }
         }
         MobileUpstream.Response response;
@@ -120,6 +120,10 @@ public class MobileApi {
     private static boolean ownLogin(String path,String prefix,String login) {
         return path.startsWith(prefix)&&path.substring(prefix.length()).equalsIgnoreCase(login);
     }
-    @ExceptionHandler(MobileFailure.class) public ResponseEntity<?> failure(MobileFailure failure){return ResponseEntity.status(failure.status).body(Map.of("code",failure.code));}
+    @ExceptionHandler(MobileFailure.class)
+    public ResponseEntity<?> failure(MobileFailure failure, HttpServletRequest request) {
+        request.setAttribute(MobileLoginAlertFilter.FAILURE_ATTRIBUTE, failure);
+        return ResponseEntity.status(failure.status).body(Map.of("code", failure.code));
+    }
     @ExceptionHandler({com.fasterxml.jackson.core.JsonProcessingException.class,IllegalArgumentException.class}) public ResponseEntity<?> invalid(){return ResponseEntity.badRequest().body(Map.of("code","DADOS_INVALIDOS"));}
 }

@@ -1,5 +1,6 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.*;
 import java.net.InetSocketAddress;
@@ -34,9 +35,15 @@ class MobileUpstreamAuthenticationTest {
         });
         server.start();
         String origin="http://127.0.0.1:"+server.getAddress().getPort()+"/";
-        upstream=new MobileUpstream(new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of(
-            "development",true,"technicalLogin","fixture","technicalPassword","fixture-password",
-            "services",Map.of("hub",origin,"manager",origin,"cache",origin,"email",origin,"confapi",origin,"cservice",origin)))));
+
+        var properties = new MockEnvironment();
+        for (String service : java.util.List.of("hub", "manager", "cache", "email", "confapi", "cservice")) {
+            properties.setProperty("confianca.mobile.services." + service, origin);
+        }
+        upstream = new MobileUpstream(new MobileSettings(properties
+                .withProperty("confianca.mobile.development", "true")
+                .withProperty("confianca.mobile.technical-login", "fixture")
+                .withProperty("confianca.mobile.technical-password", "fixture-password")));
     }
     @AfterEach void stop(){if(server!=null)server.stop(0);}
 
@@ -70,6 +77,29 @@ class MobileUpstreamAuthenticationTest {
         try(var body=response.body()){assertEquals(200,response.status());}
         assertEquals(2,authCalls.get());
     }
+    @Test void loginDiagnosticsDistinguishManagerFailureFromTechnicalHubFailure() {
+        operationStatus = 503;
+        var managerFailure = assertThrows(MobileFailure.class,
+                () -> upstream.call("manager", "dispositivo/login/fixture", "GET", null));
+        assertEquals(502, managerFailure.status);
+        assertEquals(503, managerFailure.integrationStatus);
+        assertEquals(MobileFailure.Integration.MANAGER, managerFailure.integration);
+
+        // The fixture creates a fresh gateway with no cached technical credential.
+        stop();
+        try {
+            setup();
+        } catch (Exception exception) {
+            throw new AssertionError(exception);
+        }
+        authStatus = 500;
+        var hubFailure = assertThrows(MobileFailure.class,
+                () -> upstream.call("manager", "dispositivo/login/fixture", "GET", null));
+        assertEquals(502, hubFailure.status);
+        assertEquals(500, hubFailure.integrationStatus);
+        assertEquals(MobileFailure.Integration.HUB, hubFailure.integration);
+    }
+
     @Test void businessPermissionDenialRemainsForbidden() throws Exception {
         operationStatus=403;
         var response=upstream.forward("manager","fixture-operation",null,"GET",new byte[0],null);
@@ -93,12 +123,12 @@ class MobileUpstreamAuthenticationTest {
         var restarted=b.instance();var renewed=b.renew(restarted,issued);
         assertDoesNotThrow(()->restarted.requireActive(b.require(restarted,renewed)));
     }
-    @Test void smsValidatedSessionSurvivesRestartWithoutSendingSmsAgain() throws Exception {
+    @Test void passwordSessionWithConfirmedDeviceSurvivesRestartWithoutSendingSmsAgain() throws Exception {
         var b=new MobileSessionPersistenceTest();b.setup();
-        var issued=b.start(false);var pending=b.require(b.sessions,issued);String[] code={null};
+        var issued=b.start(true);var authenticated=b.require(b.sessions,issued);String[] code={null};
         doAnswer(call->{code[0]=call.getArgument(2);return null;}).when(b.upstream).deliver(any(),eq("sms"),anyString());
-        b.sessions.sendCode(pending,"sms");b.sessions.validateCode(pending,code[0]);b.sessions.requireActive(pending);
-        assertTrue(pending.until.isAfter(java.time.Instant.now().plus(java.time.Duration.ofDays(19))));
+        b.sessions.sendCode(authenticated,"sms");b.sessions.validateCode(authenticated,code[0]);b.sessions.requireActive(authenticated);
+        assertTrue(authenticated.until.isAfter(java.time.Instant.now().plus(java.time.Duration.ofDays(19))));
         clearInvocations(b.upstream);
         var restarted=b.instance();var restored=b.require(restarted,issued);
         assertTrue(restored.primary);assertEquals(42,restarted.profile(restored).path("id").asInt());

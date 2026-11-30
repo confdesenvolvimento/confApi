@@ -1,5 +1,6 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.*;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -11,7 +12,9 @@ class MobilePersistenceApiCompatibilityTest {
     MobileSessions sessions;MobileUpstream upstream;MobileApi api;MobileSessions.Session actor;
     @BeforeEach void setup() {
         sessions=mock(MobileSessions.class);
-        var settings=new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of("services",Map.of("confapi","https://fixture.invalid/confApi4/"))));
+
+        var settings = new MobileSettings(
+                new MockEnvironment().withProperty("confianca.mobile.services.confapi", "https://fixture.invalid/confApi4/"));
         upstream=spy(new MobileUpstream(settings));api=new MobileApi(sessions,upstream,mock(MobileChatDelegations.class));
         actor=new MobileSessions.Session("fixture.login","00000000-0000-4000-8000-000000000001",MobileUpstream.JSON.valueToTree(Map.of("id",42)),true);
         when(sessions.require(any(),any(),any(),any())).thenReturn(actor);

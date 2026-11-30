@@ -1,5 +1,7 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
@@ -103,7 +105,7 @@ class MobileDeviceIpTest {
         });
         server.start();
         try {
-            var upstream=new MobileUpstream(new MobileSettings(MobileUpstream.JSON.createObjectNode())) {
+            var upstream=new MobileUpstream(new MobileSettings(new MockEnvironment())) {
                 @Override protected String technicalToken(){return "synthetic-service-token";}
                 @Override synchronized String destination(String service){return "http://127.0.0.1:"+server.getAddress().getPort()+"/";}
             };

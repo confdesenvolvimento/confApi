@@ -44,7 +44,7 @@ class WoobaAirReservationSyncServiceTest {
         ReservaAereo wooba = reservaWooba("ABC123", 3);
         ReservaAereo db = reservaDb("ABC123", 3);
         db.setRecebimentos(List.of(recebimento("1234567890", 2)));
-        Recebimento persistido = recebimento("1234567890", 2);
+        Recebimento persistido = recebimento("9876543210", 2);
         persistido.setCodgRecebimento(88);
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any()))
                 .thenReturn(db);
@@ -317,6 +317,36 @@ class WoobaAirReservationSyncServiceTest {
     }
 
     @Test
+    void deveRejeitarReservaDeOutraOrigemAntesDeSincronizar() {
+        ReservaAereo db = reservaDb("ABC123", 3);
+        db.setFonte(1);
+        when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any())).thenReturn(db);
+
+        IllegalStateException erro = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.sincronizar(reservaWooba("ABC123", 3)));
+
+        assertTrue(erro.getMessage().contains("outra origem"));
+        verify(reservaAereoApi, never()).criar(any());
+        verify(reservaAereoApi, never()).atualizar(any(), any());
+        org.mockito.Mockito.verifyNoInteractions(recebimentoApi, notificacaoApi);
+    }
+
+    @Test
+    void deveRejeitarPagamentoIdentificadoSomentePorBilhete() {
+        ReservaAereo wooba = reservaWooba("ABC123", 3);
+        wooba.getRecebimentos().get(0).setMensagem(
+                "WoobaPaymentScope=TKT; WoobaPaymentType=Customer; WoobaPaymentTicket=1234567890");
+        when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any()))
+                .thenReturn(reservaDb("ABC123", 3));
+
+        IllegalStateException erro = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.sincronizar(wooba));
+
+        assertTrue(erro.getMessage().contains("sem identidade forte"));
+        org.mockito.Mockito.verifyNoInteractions(recebimentoApi);
+    }
+
+    @Test
     void deveIgnorarQuandoAgenciaNaoExiste() {
         ReservaAereo reserva = reservaWooba("ABC123", 1);
         reserva.getCodgAgencia().setCodgAgencia(null);
@@ -411,7 +441,8 @@ class WoobaAirReservationSyncServiceTest {
         recebimento.setStatus(status);
         recebimento.setDataRecebimento(new Date());
         recebimento.setQtdeParcela(1);
-        recebimento.setMensagem("WoobaPaymentScope=TKT; WoobaPaymentId=PAY-" + ticket + "; WoobaPaymentType=Customer; WoobaPaymentTicket=" + ticket);
+        recebimento.setMensagem("WoobaPaymentScope=TKT; WoobaPaymentId=PAYMENT-TEST-1; "
+                + "WoobaPaymentType=Customer; WoobaPaymentTicket=" + ticket);
         return recebimento;
     }
 }

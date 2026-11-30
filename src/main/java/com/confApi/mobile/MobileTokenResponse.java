@@ -20,7 +20,7 @@ final class MobileTokenResponse {
         String code = value.asText("");
         if (!(value.isTextual() || value.isIntegralNumber()) || !code.matches("[0-9]{4}")) {
             if (!value.isTextual() || !code.matches("[A-Za-z0-9+/]{43}=")) throw invalid();
-            String hex = settings.secret("cserviceTokenResponseKey");
+            String hex = settings.secret("cservice-token-response-key");
             if (!hex.matches("[0-9a-fA-F]{64}")) throw new MobileFailure(503,"CONFIGURACAO_INDISPONIVEL");
             byte[] key = HexFormat.of().parseHex(hex);
             byte[] plain = null;

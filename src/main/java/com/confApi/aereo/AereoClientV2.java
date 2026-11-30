@@ -314,12 +314,54 @@ public class AereoClientV2 {
         reservaAerea.setPassageiros(new ArrayList<>());
         reservaAerea.setStatusReserva(null);
         reservaAerea = aereoService.convertToReservaAereoModel(consultarLocalizadorResponse, reservaAerea, true);
-        if (!emissaoConfirmada(reservaAerea)) {
+
+        if (!StatusReservaEnum.Emitida.getDescricao().equalsIgnoreCase(reservaAerea.getStatusReserva())
+                || reservaAerea.getPassageiros() == null
+                || reservaAerea.getPassageiros().stream().filter(Objects::nonNull)
+                        .noneMatch(passageiro -> passageiro.getBilhetes() != null
+                                && passageiro.getBilhetes().stream().anyMatch(AereoClientV2::bilheteAtivo))) {
             reservaAerea.setMsg(mensagemEmissao != null ? mensagemEmissao : "O fornecedor não retornou bilhetes para esta emissão.");
             return reservaAerea;
         }
 
-        reservaAerea.setMsg(null);
+        String urlReserva = serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "reservaAereo/localizador/")
+                + reservaAerea.getLocalizador();
+        ReservaAereo reservaDB = get("Aéreo - Buscar Reserva Aereo Banco", urlReserva, ReservaAereo.class, null);
+        if (!mesmaReservaNoManager(reservaDB, reservaAerea) || reservaDB.getDataCancelamento() != null
+                || Integer.valueOf(StatusReservaEnum.Cancelada.getValor()).equals(reservaDB.getStatus())) {
+            reservaAerea.setMsg("O Manager não confirmou a mesma reserva para gravar a emissão. Consulte a reserva antes de tentar novamente.");
+            return reservaAerea;
+        }
+
+        var bilhetes = bilhetesDaEmissao(reservaDB, reservaAerea.getPassageiros());
+        if (bilhetes.isEmpty()) {
+            reservaAerea.setMsg("O fornecedor retornou bilhetes sem confirmação para todos os passageiros. Confira a emissão com o suporte. Não emita novamente.");
+            return reservaAerea;
+        }
+        String falhaGravacao = "O fornecedor emitiu, mas o Manager não confirmou a gravação dos bilhetes. Consulte a reserva antes de tentar novamente.";
+        if (!bilhetesCorrespondem(reservaDB, bilhetes, false)) {
+            reservaAerea.setMsg(falhaGravacao);
+            return reservaAerea;
+        }
+        for (var vinculo : bilhetes.values()) {
+            var passageiro = vinculo.passageiro();
+            var bilhete = vinculo.bilhete();
+            if (buscarBilheteExistente(passageiro, bilhete.getNumeroBilhete()) == null
+                    && !requestSemCorpoConfirmado("Aéreo - Gravar Bilhete Aéreo DB",
+                            serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "bilheteAereo"),
+                            new BilheteAereo(passageiro, bilhete), HttpMethod.POST)) {
+                reservaAerea.setMsg(falhaGravacao);
+                return reservaAerea;
+            }
+        }
+
+        ReservaAereo gravada = get("Aéreo - Confirmar Bilhetes Emitidos no DB", urlReserva, ReservaAereo.class, null);
+        if (!mesmaReservaNoManager(gravada, reservaAerea) || gravada.getDataCancelamento() != null
+                || Integer.valueOf(StatusReservaEnum.Cancelada.getValor()).equals(gravada.getStatus())
+                || !bilhetesCorrespondem(gravada, bilhetes, true)) {
+            reservaAerea.setMsg(falhaGravacao);
+            return reservaAerea;
+        }
         boolean atualizado = putSemCorpoConfirmado(
                 "Aéreo - Atualizar Banco de Dados Reserva Aereo",
                 serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "reservaAereo/emitir/")
@@ -330,116 +372,59 @@ public class AereoClientV2 {
             reservaAerea.setMsg("O fornecedor emitiu, mas o Manager não confirmou a atualização. Consulte a reserva antes de tentar novamente.");
             return reservaAerea;
         }
-        ReservaAereo reservaDB = get(
-                "Aéreo - Buscar Reserva Aereo Banco",
-                serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "reservaAereo/localizador/") + reservaAerea.getLocalizador(),
-                ReservaAereo.class,
-                null
-        );
 
-        if (!reservaConfirmadaNoManager(reservaDB, reservaAerea, StatusReservaEnum.Emitida.getValor())) {
+        ReservaAereo confirmada = get("Aéreo - Confirmar Estado Emitido no DB", urlReserva, ReservaAereo.class, null);
+        if (!reservaConfirmadaNoManager(confirmada, reservaAerea, StatusReservaEnum.Emitida.getValor())
+                || confirmada.getDataCancelamento() != null) {
             reservaAerea.setMsg("O Manager não confirmou o estado emitido da mesma reserva.");
             return reservaAerea;
         }
-        aereoService.populaReservaFromDB(reservaDB, reservaAerea);
+        if (!bilhetesCorrespondem(confirmada, bilhetes, true)) {
+            reservaAerea.setMsg(falhaGravacao);
+            return reservaAerea;
+        }
+        aereoService.populaReservaFromDB(confirmada, reservaAerea);
 
-        if (reservaAerea.getStatusReserva().equalsIgnoreCase(StatusReservaEnum.Emitida.getDescricao())) {
-            if (reservaAerea.getPassageiros() != null) {
-                for (PassageiroModel passageiroModel : reservaAerea.getPassageiros()) {
+        NotificacaoConfig notificacaoConfig =
+                new NotificacaoConfig(
+                        "Localizador: " + reservaAerea.getLocalizador() + " emitido com sucesso..",
+                        "Aéreo",
+                        "Emissão Aérea - " + reservaAerea.getLocalizador(),
+                        EnumTipoNotificacao.reservaAereo.getValor(),
+                        reservaAerea.getUsuarioCriacao2()
+                );
 
-                    if (passageiroModel == null || passageiroModel.getBilhetes() == null || passageiroModel.getBilhetes().isEmpty()) {
-                        continue;
-                    }
+        List<NotificacaoControle> notificacaoControleList = post(
+                "Aéreo - Emitir Notificação",
+                serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "notificacao?tipo=Exclusivo"),
+                notificacaoConfig,
+                new ParameterizedTypeReference<List<NotificacaoControle>>() {
+                },
+                Collections.emptyList()
+        );
 
-                    Passageiro passageiroDB = buscarPassageiroDB(reservaDB, passageiroModel);
-
-                    if (passageiroDB == null) {
-                        reservaAerea.setMsg("O fornecedor emitiu, mas o Manager não confirmou o vínculo do passageiro. Consulte a reserva antes de tentar novamente.");
-                        return reservaAerea;
-                    }
-
-                    for (BilheteModel bilheteModel : passageiroModel.getBilhetes()) {
-
-                        if (bilheteModel == null || bilheteModel.getNumeroBilhete() == null
-                                || bilheteModel.getNumeroBilhete().trim().isEmpty()) {
-                            reservaAerea.setMsg("O fornecedor emitiu, mas retornou um bilhete sem número. Consulte a reserva antes de tentar novamente.");
-                            return reservaAerea;
-                        }
-
-                        BilheteAereo bilheteExistente = buscarBilheteExistente(
-                                passageiroDB,
-                                bilheteModel.getNumeroBilhete()
-                        );
-
-                        if (bilheteExistente == null) {
-                            boolean bilheteGravado = requestSemCorpoConfirmado(
-                                    "Aéreo - Gravar Bilhete Aéreo DB",
-                                    serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "bilheteAereo"),
-                                    new BilheteAereo(passageiroDB, bilheteModel),
-                                    HttpMethod.POST
-                            );
-                            if (!bilheteGravado) {
-                                reservaAerea.setMsg("O fornecedor emitiu, mas o Manager não confirmou a gravação dos bilhetes. Consulte a reserva antes de tentar novamente.");
-                                return reservaAerea;
-                            }
-                        }
-                    }
-                }
-            }
-
-            ReservaAereo confirmada = get(
-                    "Aéreo - Confirmar Bilhetes Emitidos no DB",
-                    serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "reservaAereo/localizador/") + reservaAerea.getLocalizador(),
-                    ReservaAereo.class,
+        if (isLink) {
+            reservaAerea.getRecebimento().setStatusRecebimento(EnumStatusRecebimento.PAGO.getValor());
+            reservaAerea.getRecebimento().setCodgFormaPagamento(EnumFormaPagamento.LINK_PAGAMENTO.getValor());
+            reservaAerea.getRecebimento().getFormaDePagamento().setCodgFormaPagto(EnumFormaPagamento.LINK_PAGAMENTO.getValor());
+            put(
+                    "Aéreo - Atualizar Banco de Dados Recebimento Reserva Aereo",
+                    serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "recebimento/") +
+                            +reservaAerea.getCodgReservaAereoDB(),
+                    new Recebimento(reservaAerea),
+                    Void.class,
                     null
             );
-            if (!bilhetesEmitidosConfirmadosNoManager(confirmada, reservaAerea)) {
-                reservaAerea.setMsg("O fornecedor emitiu, mas o Manager não confirmou a gravação dos bilhetes. Consulte a reserva antes de tentar novamente.");
-                return reservaAerea;
-            }
-
-            NotificacaoConfig notificacaoConfig =
-                    new NotificacaoConfig(
-                            "Localizador: " + reservaAerea.getLocalizador() + " emitido com sucesso..",
-                            "Aéreo",
-                            "Emissão Aérea - " + reservaAerea.getLocalizador(),
-                            EnumTipoNotificacao.reservaAereo.getValor(),
-                            reservaAerea.getUsuarioCriacao2()
-                    );
-
-            List<NotificacaoControle> notificacaoControleList = post(
-                    "Aéreo - Emitir Notificação",
-                    serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "notificacao?tipo=Exclusivo"),
-                    notificacaoConfig,
-                    new ParameterizedTypeReference<List<NotificacaoControle>>() {
-                    },
-                    Collections.emptyList()
+        } else {
+            Boolean autorizacao = false;
+            post(
+                    "Aéreo - Atualizar Banco de Dados Recebimento Reserva Aereo",
+                    serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "recebimento/") + reservaAerea.getSistema() + "?autorizacao=" + autorizacao,
+                    new Recebimento(reservaAerea),
+                    Void.class,
+                    null
             );
-
-            if (isLink) {
-                reservaAerea.getRecebimento().setStatusRecebimento(EnumStatusRecebimento.PAGO.getValor());
-                reservaAerea.getRecebimento().setCodgFormaPagamento(EnumFormaPagamento.LINK_PAGAMENTO.getValor());
-                reservaAerea.getRecebimento().getFormaDePagamento().setCodgFormaPagto(EnumFormaPagamento.LINK_PAGAMENTO.getValor());
-                put(
-                        "Aéreo - Atualizar Banco de Dados Recebimento Reserva Aereo",
-                        serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "recebimento/") +
-                                +reservaAerea.getCodgReservaAereoDB(),
-                        new Recebimento(reservaAerea),
-                        Void.class,
-                        null
-                );
-            } else {
-                Boolean autorizacao = false;
-                post(
-                        "Aéreo - Atualizar Banco de Dados Recebimento Reserva Aereo",
-                        serviceUrl(UrlConfig.URL_CONFIANCA_MANAGER, "recebimento/") + reservaAerea.getSistema() + "?autorizacao=" + autorizacao,
-                        new Recebimento(reservaAerea),
-                        Void.class,
-                        null
-                );
-            }
         }
-
         reservaAerea.setMsg(null);
         return reservaAerea;
     }
@@ -642,54 +627,65 @@ public class AereoClientV2 {
         return resposta;
     }
 
-    private boolean emissaoConfirmada(ReservaAereoModel reservaAerea) {
-        if (reservaAerea == null
-                || !StatusReservaEnum.Emitida.getDescricao().equalsIgnoreCase(reservaAerea.getStatusReserva())
-                || reservaAerea.getPassageiros() == null) {
-            return false;
-        }
 
-        for (PassageiroModel passageiro : reservaAerea.getPassageiros()) {
-            if (passageiro == null || passageiro.getBilhetes() == null) {
-                continue;
+    private record BilheteVinculado(Passageiro passageiro, BilheteModel bilhete) {}
+
+    private static boolean bilheteAtivo(BilheteModel bilhete) {
+        return bilhete != null && Integer.valueOf(1).equals(bilhete.getStatus())
+                && bilhete.getDataCancelamento() == null
+                && chaveNumeroBilhete(bilhete.getNumeroBilhete()).matches("[0-9]{13}");
+    }
+
+    private Map<String, BilheteVinculado> bilhetesDaEmissao(ReservaAereo reserva, List<PassageiroModel> passageiros) {
+        var vinculos = AereoService.vincularPassageiros(reserva, passageiros);
+        if (reserva.getPassageiros() == null || vinculos.size() != reserva.getPassageiros().size()
+                || vinculos.size() != passageiros.size()) return Map.of();
+
+        var bilhetes = new LinkedHashMap<String, BilheteVinculado>();
+        for (var vinculo : vinculos.entrySet()) {
+            var passageiro = vinculo.getValue();
+            var bilhetesPassageiro = vinculo.getKey().getBilhetes();
+            if (passageiro.getCodgPassageiro() <= 0
+                    || bilhetesPassageiro == null || bilhetesPassageiro.stream().noneMatch(AereoClientV2::bilheteAtivo)) {
+                return Map.of();
             }
-            for (BilheteModel bilhete : passageiro.getBilhetes()) {
-                if (bilhete != null && bilhete.getNumeroBilhete() != null
-                        && bilhete.getNumeroBilhete().replaceAll("[-\\s]", "").matches("[0-9]{13}")
-                        && Integer.valueOf(1).equals(bilhete.getStatus()) && bilhete.getDataCancelamento() == null) {
-                    return true;
+            for (var bilhete : bilhetesPassageiro) {
+                if (!bilheteAtivo(bilhete)) continue;
+                var anterior = bilhetes.putIfAbsent(chaveNumeroBilhete(bilhete.getNumeroBilhete()),
+                        new BilheteVinculado(passageiro, bilhete));
+                if (anterior != null && anterior.passageiro().getCodgPassageiro() != passageiro.getCodgPassageiro()) {
+                    return Map.of();
                 }
             }
         }
-        return false;
+        return bilhetes;
+    }
+
+    private boolean mesmaReservaNoManager(ReservaAereo atual, ReservaAereoModel pedido) {
+        return atual != null && atual.getCodgReservaAereo() != null
+                && Long.valueOf(atual.getCodgReservaAereo()).equals(pedido.getCodgReservaAereoDB())
+                && equalsIgnoreCase(atual.getLocalizador(), pedido.getLocalizador());
     }
 
     private boolean reservaConfirmadaNoManager(ReservaAereo atual, ReservaAereoModel pedido, int status) {
-        return atual != null && pedido.getCodgReservaAereoDB() != null
-                && Objects.equals(atual.getCodgReservaAereo(), pedido.getCodgReservaAereoDB().intValue())
-                && equalsIgnoreCase(atual.getLocalizador(), pedido.getLocalizador())
-                && Integer.valueOf(status).equals(atual.getStatus());
+        return mesmaReservaNoManager(atual, pedido) && Integer.valueOf(status).equals(atual.getStatus());
     }
 
-    private boolean bilhetesEmitidosConfirmadosNoManager(ReservaAereo atual, ReservaAereoModel pedido) {
-        if (!reservaConfirmadaNoManager(atual, pedido, StatusReservaEnum.Emitida.getValor())
-                || atual.getDataCancelamento() != null || pedido.getPassageiros() == null) return false;
-        boolean possuiBilhete = false;
-        for (PassageiroModel passageiro : pedido.getPassageiros()) {
+    private boolean bilhetesCorrespondem(ReservaAereo reserva, Map<String, BilheteVinculado> esperados, boolean exigirGravacao) {
+        if (reserva.getPassageiros() == null) return false;
+        var confirmados = new HashSet<String>();
+        for (var passageiro : reserva.getPassageiros()) {
             if (passageiro == null || passageiro.getBilhetes() == null) continue;
-            Passageiro passageiroDB = buscarPassageiroDB(atual, passageiro);
-            for (BilheteModel bilhete : passageiro.getBilhetes()) {
-                if (bilhete == null || bilhete.getNumeroBilhete() == null
-                        || bilhete.getNumeroBilhete().trim().isEmpty()) return false;
-                // O modelo também pode conter bilhetes históricos cancelados.
-                if (!Integer.valueOf(1).equals(bilhete.getStatus()) || bilhete.getDataCancelamento() != null) continue;
-                BilheteAereo persistido = buscarBilheteExistente(passageiroDB, bilhete.getNumeroBilhete());
-                if (persistido == null || !Integer.valueOf(1).equals(persistido.getStatus())
-                        || persistido.getDataCancelamento() != null) return false;
-                possuiBilhete = true;
+            for (var bilhete : passageiro.getBilhetes()) {
+                if (bilhete == null) continue;
+                String numero = chaveNumeroBilhete(bilhete.getNumrBilhete());
+                var esperado = esperados.get(numero);
+                if (esperado != null && (esperado.passageiro().getCodgPassageiro() != passageiro.getCodgPassageiro()
+                        || !Integer.valueOf(1).equals(bilhete.getStatus()) || bilhete.getDataCancelamento() != null
+                        || !confirmados.add(numero))) return false;
             }
         }
-        return possuiBilhete;
+        return !exigirGravacao || confirmados.size() == esperados.size();
     }
 
     /**
@@ -1067,40 +1063,13 @@ public class AereoClientV2 {
         );
     }
 
-    private Passageiro buscarPassageiroDB(ReservaAereo reservaDB, PassageiroModel passageiroModel) {
-        if (reservaDB == null || reservaDB.getPassageiros() == null || passageiroModel == null) {
-            return null;
-        }
-
-        if (passageiroModel.getCodgPassageiroDb() != null) {
-            for (Passageiro passageiroDB : reservaDB.getPassageiros()) {
-                if (Objects.equals(
-                        passageiroDB.getCodgPassageiro(),
-                        passageiroModel.getCodgPassageiroDb()
-                )) {
-                    return passageiroDB;
-                }
-            }
-        }
-
-        for (Passageiro passageiroDB : reservaDB.getPassageiros()) {
-            if (equalsIgnoreCase(passageiroDB.getNomePassageiro(), passageiroModel.getNome())
-                    && equalsIgnoreCase(passageiroDB.getSobrenomePassageiro(), passageiroModel.getSobrenome())) {
-                return passageiroDB;
-            }
-        }
-
-        return null;
-    }
-
     private BilheteAereo buscarBilheteExistente(Passageiro passageiroDB, String numeroBilhete) {
         if (passageiroDB == null || passageiroDB.getBilhetes() == null || numeroBilhete == null) {
             return null;
         }
 
         for (BilheteAereo bilheteDB : passageiroDB.getBilhetes()) {
-            if (bilheteDB.getNumrBilhete() != null
-                    && bilheteDB.getNumrBilhete().equals(numeroBilhete)) {
+            if (bilheteDB != null && chaveNumeroBilhete(bilheteDB.getNumrBilhete()).equals(chaveNumeroBilhete(numeroBilhete))) {
                 return bilheteDB;
             }
         }

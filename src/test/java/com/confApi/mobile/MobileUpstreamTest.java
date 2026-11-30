@@ -1,4 +1,6 @@
 package com.confApi.mobile;
+
+import org.springframework.mock.env.MockEnvironment;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import java.util.*;
@@ -34,6 +36,26 @@ class MobileUpstreamTest {
         }
         assertFalse(f.publicError(502,"text/plain","internal error".getBytes()).has("message"));
     }
+    @Test void whatsappSendsTheTemplateVariableAndSmsKeepsItsMessage() {
+        var configuration = MobileUpstream.JSON.valueToTree(List.of(
+                Map.of("nome", "smshabilitado", "status", 1),
+                Map.of("nome", "codigovalidacaowhatsapp", "status", 1)));
+        var upstream = org.mockito.Mockito.spy(new Fake(true, configuration));
+        var profile = MobileUpstream.JSON.valueToTree(Map.of("celular", "65999990000"));
+        upstream.deliver(profile, "whatsapp", "012345");
+        upstream.deliver(profile, "sms", "012345");
+
+        var body = org.mockito.ArgumentCaptor.forClass(JsonNode.class);
+        org.mockito.Mockito.verify(upstream).call(org.mockito.ArgumentMatchers.eq("hub"),
+                org.mockito.ArgumentMatchers.eq("menssage/whatsapp"), org.mockito.ArgumentMatchers.eq("POST"), body.capture());
+        assertEquals("012345", body.getValue().path("contents").path(0).path("text").asText());
+
+        org.mockito.Mockito.verify(upstream).call(org.mockito.ArgumentMatchers.eq("hub"),
+                org.mockito.ArgumentMatchers.eq("menssage"), org.mockito.ArgumentMatchers.eq("POST"), body.capture());
+        assertEquals("CONFIANÇA CONSOLIDADORA: Use o código 012345 para validar seu celular no ConfApp",
+                body.getValue().path("contents").path(0).path("text").asText());
+    }
+
     @Test void loginEmailCopyHonorsTheExistingDevicePreferenceAndNeverActivatesIt(){
         var f=org.mockito.Mockito.spy(new Fake(true,MobileUpstream.JSON.createArrayNode()));
         var p=MobileUpstream.JSON.valueToTree(Map.of("login","fixture","email","fixture@example.test"));
@@ -48,7 +70,16 @@ class MobileUpstreamTest {
     }
     static class Fake extends MobileUpstream {
         final List<String> calls=new ArrayList<>();JsonNode rows;
-        Fake(boolean dev,JsonNode rows){super(new MobileSettings(JSON.valueToTree(Map.of("development",dev,"services",Map.of("manager","https://manager.test/","hub","https://hub.test/"),"allowedProductionHosts",List.of("manager.test"),"technicalLogin","private-user","technicalPassword","private-password"))));this.rows=rows;}
+
+        Fake(boolean dev, JsonNode rows) {
+            super(new MobileSettings(new MockEnvironment()
+                            .withProperty("confianca.mobile.development", Boolean.toString(dev))
+                            .withProperty("confianca.mobile.allowed-production-hosts", "manager.test")
+                            .withProperty("confianca.mobile.technical-login", "private-user")
+                            .withProperty("confianca.mobile.technical-password", "private-password").withProperty("confianca.mobile.services.manager", "https://manager.test/")
+                            .withProperty("confianca.mobile.services.hub", "https://hub.test/")));
+            this.rows = rows;
+        }
         @Override protected JsonNode request(String url,String method,JsonNode body,String auth){calls.add(url);if(url.endsWith("user/auth")){assertEquals("private-user",body.path("login").asText());return JSON.valueToTree(Map.of("token","private-token"));}assertEquals("private-token",auth);return rows;}
     }
     @Test void productionDestinationsComeFromDatabaseWithAliases(){var f=new Fake(false,MobileUpstream.JSON.valueToTree(List.of(Map.of("nome","appBaseUrl","status",1,"descricao","https://manager.test/prod/"))));assertEquals("https://manager.test/prod/",f.destination("manager"));assertEquals(List.of("https://hub.test/user/auth","https://manager.test/propertiesapp"),f.calls);}
@@ -57,5 +88,5 @@ class MobileUpstreamTest {
     @Test void productionEmailUsesDatabaseDestinationAndServerProfile(){var f=new Fake(false,MobileUpstream.JSON.valueToTree(List.of(Map.of("nome","appUrlEmail","status",1,"descricao","https://manager.test/mail"))));f.deliver(MobileUpstream.JSON.valueToTree(Map.of("email","fixture@example.test")),"email","123456");assertTrue(f.calls.contains("https://manager.test/mail"));}
     @Test void publicConfigurationNeverIncludesInternalUrlsOrCredentialProperties(){var f=new Fake(true,MobileUpstream.JSON.valueToTree(List.of(Map.of("nome","baseUrl","status",1,"descricao","https://manager.test/"),Map.of("nome","technicalPassword","status",1,"descricao","private-password"),Map.of("nome","smsHabilitado","status",1,"descricao","private-password"),Map.of("nome","orcamentoCarro","status",1,"descricao","true"))));String response=f.publicProperties().toString();assertFalse(response.contains("private-"));assertFalse(response.contains("manager.test"));assertTrue(response.contains("smsHabilitado"));assertTrue(response.contains("true"));}
     @Test void secretsAreRecursivelyRemovedFromProfiles(){JsonNode result=MobileUpstream.sanitized(MobileUpstream.JSON.valueToTree(Map.of("senha","secret","chaveToken","token","nested",List.of(Map.of("usuarioSenha","secret","nome","kept")))));assertFalse(result.toString().contains("secret"));assertFalse(result.has("chaveToken"));assertTrue(result.toString().contains("kept"));}
-    @Test void productionRequiresHttpsAndDevelopmentAllowsOnlyPrivateHttp(){var prod=new MobileSettings(MobileUpstream.JSON.createObjectNode());var dev=new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of("development",true)));assertThrows(MobileFailure.class,()->prod.validate("http://192.168.1.2:8088/"));assertEquals("http://192.168.1.2:8088/",dev.validate("http://192.168.1.2:8088"));for(String url:List.of("http://public.test/","https://user:password@trusted.test/","https://trusted.test/?redirect=x","file:///private"))assertThrows(MobileFailure.class,()->dev.validate(url));}
+    @Test void productionRequiresHttpsAndDevelopmentAllowsOnlyPrivateHttp(){var prod=new MobileSettings(new MockEnvironment());var dev=new MobileSettings(new MockEnvironment().withProperty("confianca.mobile.development", "true"));assertThrows(MobileFailure.class,()->prod.validate("http://192.168.1.2:8088/"));assertEquals("http://192.168.1.2:8088/",dev.validate("http://192.168.1.2:8088"));for(String url:List.of("http://public.test/","https://user:password@trusted.test/","https://trusted.test/?redirect=x","file:///private"))assertThrows(MobileFailure.class,()->dev.validate(url));}
 }

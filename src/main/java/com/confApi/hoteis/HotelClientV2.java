@@ -508,7 +508,10 @@ public class HotelClientV2 {
         rhBanco.setCodgUsuarioCancelamento(null);
         rhBanco.setCodgUsuarioCriacao(new Usuario(preReserva.getUsuario()));
         rhBanco.setDataEmissao(null);
-        aplicarPrazosReserva(rhBanco, preReserva);
+        boolean prazosEzlink = HotelPrazosEzlink.aplicarConfirmacao(rhBanco, preReserva, hotelApi);
+        if (!prazosEzlink) {
+            aplicarPrazosReserva(rhBanco, preReserva);
+        }
 
         rhBanco.setDescricaoMotivoCancelamento(null);
         var retorno = hotelApi.getReservasHotelRsList().get(0);
@@ -522,7 +525,9 @@ public class HotelClientV2 {
         int i = 0;
 
         for (HotelAcomodacao ac : preReserva.getAcomodacao()) {
-            rhBanco.setDescricaoRegraCancelamento(ac.getDescricaoRegraCancelamento());
+            if (!prazosEzlink) {
+                rhBanco.setDescricaoRegraCancelamento(ac.getDescricaoRegraCancelamento());
+            }
             HotelQuartoValor hotelQuartoValor = new HotelQuartoValor();
             String codigoQuarto = ac.getCodgRoom();
             if (!omnibees && codigoQuarto != null && codigoQuarto.length() > 10) {

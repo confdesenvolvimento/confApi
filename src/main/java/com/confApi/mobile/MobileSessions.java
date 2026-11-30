@@ -33,7 +33,8 @@ public class MobileSessions {
     MobileSessions(MobileUpstream upstream,MobileSessionRepository repository,MobileProofs proofs){this.upstream=upstream;this.repository=repository;this.proofs=proofs;random.nextBytes(otpKey);}
     static final class Session {
         final String login,device;volatile Instant until;
-        volatile JsonNode profile; volatile boolean primary,contact,revoked;String accessHash,refreshHash,otpHash,contactResetId="";
+        final boolean primary;
+        volatile JsonNode profile; volatile boolean contact,revoked;String accessHash,refreshHash,otpHash,contactResetId="";
         Instant accessUntil,otpUntil=Instant.EPOCH,nextSend=Instant.EPOCH;int attempts;
         String id=UUID.randomUUID().toString(),publicJwk,thumbprint,nonce,userId,companyId;
         long deviceVersion;Instant createdAt=Instant.now();volatile boolean persisted;
@@ -81,8 +82,18 @@ public class MobileSessions {
         boolean primary=password!=null;
         if(primary&&(password.isEmpty()||password.length()>1024))throw new MobileFailure(401,"ACESSO_INVALIDO");
         JsonNode profile=primary?upstream.call("manager","usuario/auth","POST",MobileUpstream.JSON.valueToTree(Map.of("loginUsuario",login,"senha",password))):upstream.call("manager","wooba/turUsuarios/"+login,"POST",null);
-        if(profile==null||!profile.isObject()||profile.isEmpty()||profile.path("mensagemDeErro").path("idMensagem").asInt(200)!=200)throw new MobileFailure(401,"ACESSO_INVALIDO");
-        if(primary&&profile.path("id").asInt(0)<=0)throw new MobileFailure(401,"ACESSO_INVALIDO");
+        if (profile == null || profile.isNull() || profile.isMissingNode() || (profile.isObject() && profile.isEmpty())) {
+            throw MobileFailure.invalidManagerProfile(MobileFailure.ProfileIssue.PERFIL_AUSENTE);
+        }
+        if (!profile.isObject()) {
+            throw MobileFailure.invalidManagerProfile(MobileFailure.ProfileIssue.FORMATO_INESPERADO);
+        }
+        if (profile.path("mensagemDeErro").path("idMensagem").asInt(200) != 200) {
+            throw MobileFailure.invalidManagerProfile(MobileFailure.ProfileIssue.PERFIL_RECUSADO);
+        }
+        if (primary && profile.path("id").asInt(0) <= 0) {
+            throw MobileFailure.invalidManagerProfile(MobileFailure.ProfileIssue.IDENTIDADE_INVALIDA);
+        }
         var safe=(ObjectNode)MobileUpstream.sanitized(profile);safe.put("login",login);
         Session session=new Session(login,device,safe,primary);
         if(key!=null){session.publicJwk=key.publicJwk();session.thumbprint=key.thumbprint();session.nonce=randomToken();}
@@ -197,7 +208,7 @@ public class MobileSessions {
             return cached;
         }
         JsonNode account=upstream.call("manager","usuario/findByIdUsuario/"+row.userId(),"GET",null);
-        if(!row.userId().equals(account.path("codgUsuario").asText())||account.path("status").asInt()!=1||!identity.login().equals(account.path("loginUsuario").asText()))
+        if(!row.userId().equals(account.path("codgUsuario").asText())||account.path("status").asInt()!=1||!identity.login().equalsIgnoreCase(account.path("loginUsuario").asText()))
             throw new MobileFailure(401,"SESSAO_REVOGADA");
         var safe=(ObjectNode)MobileUpstream.sanitized(account);
         safe.put("id",account.path("codgUsuario").asInt());safe.put("nome",account.path("nomeCompleto").asText());
@@ -246,6 +257,7 @@ public class MobileSessions {
         // Uma integracao lenta deve bloquear apenas o fluxo deste usuario.
         synchronized(session) {
             requireOpen(session);
+            requirePrimary(session);
             limit("otp-user:"+session.login,5,900);
             if(session.nextSend.isAfter(Instant.now()))throw new MobileFailure(429,"AGUARDE_PARA_REENVIAR");
             session.nextSend=Instant.now().plusSeconds(60);
@@ -262,21 +274,25 @@ public class MobileSessions {
     JsonNode validateCode(Session session,String code) {
         synchronized(session) {
             requireOpen(session);
+            requirePrimary(session);
             if(session.otpHash==null||!session.otpUntil.isAfter(Instant.now())||++session.attempts>5||code==null||!code.matches("[0-9]{6}")||!MessageDigest.isEqual(session.otpHash.getBytes(StandardCharsets.UTF_8),otpHash(session,code).getBytes(StandardCharsets.UTF_8)))throw new MobileFailure(401,"CODIGO_INVALIDO");
             session.otpHash=null;
             JsonNode account=upstream.call("manager","usuario/findByLogin/"+session.login,"GET",null);
             if(account.path("status").asInt()!=1)throw new MobileFailure(403,"USUARIO_INATIVO");
+            int accountId = account.path("codgUsuario").asInt();
+            if (accountId != session.profile.path("id").asInt()) {
+                throw new MobileFailure(403, "AUTENTICACAO_NECESSARIA");
+            }
             var profile=(ObjectNode)MobileUpstream.sanitized(account);
-            if(session.primary)profile.setAll((ObjectNode)session.profile);
-            profile.put("id",account.path("codgUsuario").asInt());profile.put("login",session.login);profile.put("nome",account.path("nomeCompleto").asText());profile.put("codigo",account.path("codigoWooba").asInt());profile.put("tokenAcesso",account.path("idToken").asText());
+            profile.setAll((ObjectNode)session.profile);
+            profile.put("id",accountId);profile.put("login",session.login);profile.put("nome",account.path("nomeCompleto").asText());profile.put("codigo",account.path("codigoWooba").asInt());profile.put("tokenAcesso",account.path("idToken").asText());
             if(session.profile.has("tokenIdentificacao"))profile.set("tokenAcesso",session.profile.get("tokenIdentificacao"));
             if(session.profile.has("senhaTemporaria"))profile.set("senhaTemporaria",session.profile.get("senhaTemporaria"));
             JsonNode device=upstream.call("manager","dispositivo/login/"+session.login+"?codigoDispositivo="+session.device,"GET",null);
             synchronized(this) {
                 requireOpen(session);
                 session.contactResetId=device.path("resetValidacaoId").asText("");
-                if(!session.primary)session.until=Instant.now().plus(TOTAL);
-                session.profile=profile;session.primary=true;session.contact=true;return profile(session);
+                session.profile=profile;session.contact=true;return profile(session);
             }
         }
     }
@@ -304,13 +320,16 @@ public class MobileSessions {
             close(session);throw new MobileFailure(401,"SESSAO_REVOGADA");
         }
     }
-    void requireActive(Session session) {
+    private static void requirePrimary(Session session) {
         if(!session.primary)throw new MobileFailure(403,"AUTENTICACAO_NECESSARIA");
+    }
+    void requireActive(Session session) {
+        requirePrimary(session);
         JsonNode device=device(session);
         if(!device.path("autorizado").asBoolean(false)||!session.device.equals(device.path("codigoDispositivo").asText()))throw new MobileFailure(403,"DISPOSITIVO_NAO_AUTORIZADO");
     }
     JsonNode recognize(Session session,JsonNode input) {
-        if(!session.primary)throw new MobileFailure(403,"AUTENTICACAO_NECESSARIA");
+        requirePrimary(session);
         limit("recognize:"+session.login,10,300);
         var body=MobileUpstream.JSON.createObjectNode();
         body.put("login",session.login);body.put("codigoDispositivo",session.device);
@@ -321,7 +340,7 @@ public class MobileSessions {
         persist(session,result);return result;
     }
     JsonNode register(Session session,String clientIp,JsonNode input) {
-        if(!session.primary)throw new MobileFailure(403,"AUTENTICACAO_NECESSARIA");
+        requirePrimary(session);
         JsonNode device=device(session);
         if(!device.path("autorizado").asBoolean() && (!session.contact || !device.path("resetValidacaoId").asText("").equals(session.contactResetId)))
             throw new MobileFailure(403,"VALIDACAO_SMS_NECESSARIA");

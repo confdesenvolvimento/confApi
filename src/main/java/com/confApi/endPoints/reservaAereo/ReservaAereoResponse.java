@@ -12,6 +12,7 @@ import com.confApi.endPoints.pagamento.PagamentoResponse;
 import com.confApi.endPoints.passageiro.PassageiroResponse;
 import com.confApi.endPoints.recebimento.RecebimentoResponse;
 import com.confApi.endPoints.reservaPacote.ReservaPacoteResponse;
+import com.confApi.endPoints.reservaValoresAereos.ReservaValoresAereoResponse;
 import com.confApi.endPoints.trechoReserva.TrechoReservaResponse;
 import com.confApi.endPoints.usuario.UsuarioResponse;
 import com.confApi.hub.aereo.ConsultarLocalizadorResponseHub;
@@ -21,6 +22,7 @@ import lombok.Data;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
@@ -150,13 +152,13 @@ public class ReservaAereoResponse {
         }
 
         // Passageiros
-        System.out.println("reservaApi.getPassageiros(): " + reservaApi.getPassageiros().size());
         if (reservaApi.getPassageiros() != null && !reservaApi.getPassageiros().isEmpty()) {
             for (var paxApi : reservaApi.getPassageiros()) {
                 PassageiroResponse p = new PassageiroResponse();
                 p.setNome(paxApi.getNome());
                 p.setSobrenome(paxApi.getSobrenome());
                 p.setFaixaEtaria(paxApi.getFaixaEtaria());
+                p.setBilhetes(new ArrayList<>());
 
                 if (paxApi.getDocumento() != null) {
                     p.getDocumento().setNumero(paxApi.getDocumento().getNumero());
@@ -164,7 +166,7 @@ public class ReservaAereoResponse {
                 }
 
                 if (paxApi.getNascimento() != null) {
-                    p.setNascimento(paxApi.getNascimento().toString());
+                    p.setNascimento(formatarNascimento(paxApi.getNascimento()));
                 }
 
                 // Bilhetes
@@ -196,6 +198,8 @@ public class ReservaAereoResponse {
             this.tarifaGeral = safeDouble(vb.getTarifa());
             this.taxaEmbarqueGeral = safeDouble(vb.getTaxaEmbarque());
             this.taxaDUGeral = safeDouble(vb.getTaxaDU());
+            this.taxaRAVGeral = safeDouble(vb.getRAV());
+            this.taxaRCGeral = safeDouble(vb.getRC());
             this.taxaAssento = safeDouble(vb.getTaxaAssento());
         }
 
@@ -232,6 +236,9 @@ public class ReservaAereoResponse {
             this.agencia = new Agencia();
             this.agencia.setCodgAgencia(db.getCodgAgencia().getCodgAgencia());
             this.agencia.setNomeAgencia(db.getCodgAgencia().getNomeAgencia());
+            this.agencia.setLogomarca(db.getCodgAgencia().getLogomarca());
+            this.agencia.setEmail(db.getCodgAgencia().getEmail());
+            this.agencia.setTelefone(db.getCodgAgencia().getTelefone());
             this.nomeAgencia = db.getCodgAgencia().getNomeAgencia();
         }
 
@@ -252,8 +259,17 @@ public class ReservaAereoResponse {
         }
 
         // Passageiros – cruzando pelo nome/sobrenome
-        if (db.getPassageiros() != null && !db.getPassageiros().isEmpty()
-                && this.passageiros != null && !this.passageiros.isEmpty()) {
+        if (db.getPassageiros() != null && !db.getPassageiros().isEmpty()) {
+
+            // O Manager contém os valores comerciais. Substitui o resumo do HUB;
+            // os dois representam a mesma reserva e não devem ser somados.
+            boolean temValoresDb = db.getPassageiros().stream()
+                    .anyMatch(p -> p.getReservaValores() != null && !p.getReservaValores().isEmpty());
+            if (temValoresDb) {
+                this.tarifaGeral = this.tarifaNetGeral = this.taxaEmbarqueGeral = 0.0;
+                this.taxaDUGeral = this.taxaRAVGeral = this.taxaRCGeral = 0.0;
+                this.taxaTxCombustivelGeral = this.taxaAssento = this.valorTotalReserva = 0.0;
+            }
 
             db.getPassageiros().forEach(paxDb -> {
 
@@ -273,7 +289,19 @@ public class ReservaAereoResponse {
                 }
 
                 // completa dados do passageiro com o que vem do banco
-                if (pResp.getDocumento() == null && paxDb.getCpf() != null) {
+                pResp.setCodgPassageiroDb(paxDb.getCodgPassageiro());
+                if (pResp.getNascimento() == null && paxDb.getDataNascimento() != null) {
+                    pResp.setNascimento(formatarNascimento(paxDb.getDataNascimento()));
+                }
+                if (pResp.getFaixaEtaria() == null) {
+                    pResp.setFaixaEtaria(switch (paxDb.getTipoPassageiro()) {
+                        case 1 -> "ADT";
+                        case 2 -> "CHD";
+                        case 3 -> "INF";
+                        default -> null;
+                    });
+                }
+                if (pResp.getDocumento() != null && pResp.getDocumento().getNumero() == null && paxDb.getCpf() != null) {
                     pResp.getDocumento().setNumero(paxDb.getCpf());
                 }
 
@@ -283,6 +311,8 @@ public class ReservaAereoResponse {
 
                 // valores / tarifas
                 if (paxDb.getReservaValores() != null) {
+                    List<ReservaValoresAereoResponse> valores = new ArrayList<>();
+                    pResp.setValores(valores);
                     paxDb.getReservaValores().forEach(reservaValorDB -> {
 
                         // atualiza totais gerais
@@ -295,7 +325,9 @@ public class ReservaAereoResponse {
                         double taxaComb = safeDouble(reservaValorDB.getValorTaxaCombustivel());
                         double taxaAssento = safeDouble(reservaValorDB.getValorAssento());
 
-                        this.valorTotalReserva += tarifa + tarifaNet + taxaEmb + taxaDu + taxaRav + taxaRc + taxaComb + taxaAssento;
+                        // Tarifa NET é custo interno, já contido na tarifa de venda.
+                        double total = tarifa + taxaEmb + taxaDu + taxaRav + taxaRc + taxaComb + taxaAssento;
+                        this.valorTotalReserva += total;
                         this.tarifaGeral += tarifa;
                         this.tarifaNetGeral += tarifaNet;
                         this.taxaEmbarqueGeral += taxaEmb;
@@ -304,6 +336,19 @@ public class ReservaAereoResponse {
                         this.taxaRCGeral += taxaRc;
                         this.taxaTxCombustivelGeral += taxaComb;
                         this.taxaAssento += taxaAssento;
+
+                        ReservaValoresAereoResponse valor = new ReservaValoresAereoResponse();
+                        valor.setTipoTarifaPax(paxDb.getTipoPassageiro());
+                        valor.setValorTarifa(tarifa);
+                        valor.setValorTarifaNet(tarifaNet);
+                        valor.setValorTaxaEmbarque(taxaEmb);
+                        valor.setTaxaDu(taxaDu);
+                        valor.setTaxaRav(taxaRav);
+                        valor.setTaxaRc(taxaRc);
+                        valor.setValorTxCombustivel(taxaComb);
+                        valor.setTaxaAssento(taxaAssento);
+                        valor.setTotalGeral(total);
+                        valores.add(valor);
 
                         if (this.taxaTxCombustivelGeral > 0.0) {
                             this.isExibirTxCombustivel = true;
@@ -346,6 +391,14 @@ public class ReservaAereoResponse {
     }
 
     /* ================== helpers ================== */
+
+    private static String formatarNascimento(Date data) {
+        // O JSON do HUB/Manager é desserializado em UTC. Nascimento é uma data
+        // civil: não aplicar o fuso da máquina ao exibi-la.
+        var dia = data instanceof java.sql.Date sqlDate ? sqlDate.toLocalDate()
+                : data.toInstant().atZone(ZoneOffset.UTC).toLocalDate();
+        return dia.format(DateTimeFormatter.ofPattern("dd/MM/uuuu"));
+    }
 
     private boolean equalsIgnoreCase(String a, String b) {
         if (a == null || b == null) return false;

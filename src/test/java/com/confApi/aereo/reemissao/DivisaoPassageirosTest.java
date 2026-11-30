@@ -53,7 +53,7 @@ class DivisaoPassageirosTest {
     @Test void perdaDaSessaoConfApiRecuperaPlanoPersistidoSemRepetirDivisao() {
         selecionar();when(f.hub.executar(eq("divisao/dividir"),any())).thenThrow(new RuntimeException("timeout"));f.acao("confirmar-divisao",f.json("{\"aceite\":true}"));
         when(f.manager.get(endsWith("/disponibilidade"),eq(JsonNode.class))).thenReturn(f.json("{\"disponivel\":false,\"divisoesPendentes\":[\""+operacao+"\"]}"));
-        f.service=new ReemissaoAzulService(f.manager,f.usuarios,f.aereo,f.hub,f.regras,f.aeroportos,f.limites,f.mapper);
+        f.service=new ReemissaoAzulService(f.manager,f.usuarios,f.aereo,f.hub,f.aeroportos,f.limites,f.mapper);
         assertEquals(20,f.iniciar().path("reservaId").asInt());verify(f.hub,times(1)).executar(eq("divisao/dividir"),any());
     }
     @Test void sincronizacaoLocalPendenteNaoRepeteDivisaoNoFornecedor() {

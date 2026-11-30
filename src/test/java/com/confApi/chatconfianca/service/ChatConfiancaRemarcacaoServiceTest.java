@@ -2173,6 +2173,52 @@ class ChatConfiancaRemarcacaoServiceTest {
     }
 
     @Test
+    void quantidadeInformadaDivergenteNaoProduzPrevia() throws Exception {
+        prepararTarifacaoIndividual(2, 600, 350, 700);
+        TarifarResponse tarifa = new TarifarResponse();
+        Preco preco = new Preco();
+        PrecoTipo adulto = new PrecoTipo();
+        adulto.setValorTarifa(350.0);
+        adulto.setQuantidade(1);
+        preco.setPrecoAdulto(adulto);
+        preco.setTotalTarifa(700.0);
+        tarifa.setPreco(preco);
+        when(aereoClient.tarifarEstrita(any())).thenReturn(tarifa);
+
+        assertNull(service.simular(SIMULACAO_ID, simular(0, 0)).getPrevia());
+        assertEquals("PRECOS_INCONSISTENTES", diagnosticoEvento("REMARCACAO_TARIFACAO_INDISPONIVEL")
+                .path("codigo").asText());
+        verifyNoInteractions(regraService);
+    }
+
+    @Test
+    void nomeIgualComDocumentoDivergenteNaoAssociaTarifaOriginal() throws Exception {
+        Reserva reserva = prepararTarifacaoIndividual(2, 600, 350, 700);
+        reserva.getPassageiros().get(0).setCpf("11111111111");
+        reserva.getValorReserva().getValorBase().getValorPassageiroList().get(0).setCpf("99999999999");
+
+        assertNull(service.simular(SIMULACAO_ID, simular(0, 0)).getPrevia());
+        assertEquals("PRECOS_ORIGINAIS_INCOMPLETOS", diagnosticoEvento("REMARCACAO_TARIFACAO_INDISPONIVEL")
+                .path("codigo").asText());
+        verifyNoInteractions(regraService);
+    }
+
+    @Test
+    void taxasAmbiguasDePassageiroNaoSelecionadoNaoBloqueiamPrevia() throws Exception {
+        prepararTarifacaoIndividual(2, 600, 350, 350);
+        simulacao.setPassageirosJson("{\"escopo\":\"INDIVIDUAL\",\"indices\":[1],\"passageiros\":[]}");
+        var db = new com.confApi.db.confManager.reservaAereo.ReservaAereo();
+        db.setPassageiros(List.of(passageiroDbComTaxas("Maria", null), passageiroDbComTaxas("Maria", null),
+                passageiroDbComTaxas("Passageiro1", null)));
+        when(reservaAereoApi.reservaAereoConsultaLocalizadorDb(anyString())).thenReturn(db);
+
+        var response = service.simular(SIMULACAO_ID, simular(0, 0));
+        assertEquals("PREVIA_DISPONIVEL", response.getStatus());
+        assertEquals(1, response.getPrevia().getPassageiros().size());
+        assertEquals(1, response.getPrevia().getPassageiros().get(0).getIndice());
+    }
+
+    @Test
     void faltaOriginalIndividualNaoUsaMediaEntreAdultosECriancas() throws Exception {
         Reserva reserva = prepararTarifacaoIndividual(2, 600, 350, 700);
         reserva.getPassageiros().get(1).setFaixaEtaria("CHD");

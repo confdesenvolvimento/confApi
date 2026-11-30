@@ -56,9 +56,9 @@ public class JwtService {
 
     protected boolean validarIdentidadeIndividual(String token,Object userId) {
         if (userId == null) return false;
-        var verified=com.confApi.authv2.V2.request(com.confApi.authv2.V2.setting("AUTH_V2_MANAGER_URL"),
+        var verified=com.confApi.authv2.V2.request(com.confApi.authv2.V2.managerUrl(),
                 "/internal/v2/autenticacao/usuario/autorizar","POST",java.util.Map.of("token",token),
-                com.confApi.authv2.V2.token("AUTH_V2_MANAGER_TOKEN_FILE"),null);
+                com.confApi.authv2.V2.token("AUTH_V2_MANAGER_TOKEN"),null);
         return verified.path("active").asBoolean() && userId.toString().equals(verified.path("userId").asText());
     }
 

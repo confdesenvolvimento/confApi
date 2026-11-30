@@ -1,5 +1,6 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import java.util.*;
@@ -23,7 +24,7 @@ class MobileSessionAvailabilityTest {
         }
         @Override void deliver(JsonNode profile,String channel,String value){code=value;if(sending!=null)sending.block();}
     }
-    static Map<String,Object> start(MobileSessions sessions,String login){return sessions.start(login,null,DEVICE,"192.0.2.1");}
+    static Map<String,Object> start(MobileSessions sessions,String login){return sessions.start(login,"fixture-password",DEVICE,"192.0.2.1");}
     static MobileSessions.Session session(MobileSessions sessions,Map<String,Object> issued){return sessions.require("Bearer "+issued.get("accessToken"));}
     static void stop(ExecutorService workers,Gate gate) throws Exception {gate.release.countDown();workers.shutdownNow();assertTrue(workers.awaitTermination(3,TimeUnit.SECONDS));}
 
@@ -63,7 +64,7 @@ class MobileSessionAvailabilityTest {
             assertThrows(MobileFailure.class,()->session(sessions,issued));
         }finally{stop(workers,gate);}
     }
-    @Test void logoutDuringSlowValidationCannotUpgradeSession() throws Exception {
+    @Test void logoutDuringSlowValidationCannotConfirmDevice() throws Exception {
         var upstream=new Upstream();var sessions=new MobileSessions(upstream);
         var issued=start(sessions,"fixture.a");var a=session(sessions,issued);sessions.sendCode(a,"sms");
         var gate=new Gate();upstream.validating=gate;var workers=Executors.newFixedThreadPool(2);
@@ -71,15 +72,19 @@ class MobileSessionAvailabilityTest {
             var validation=workers.submit(()->sessions.validateCode(a,upstream.code));gate.awaitEntry();
             workers.submit(()->sessions.close(a)).get(1,TimeUnit.SECONDS);gate.release.countDown();
             var failure=assertThrows(ExecutionException.class,()->validation.get(2,TimeUnit.SECONDS));
-            assertInstanceOf(MobileFailure.class,failure.getCause());assertFalse(a.primary);assertFalse(a.contact);
+            assertInstanceOf(MobileFailure.class,failure.getCause());assertFalse(a.contact);
             assertThrows(MobileFailure.class,()->session(sessions,issued));
         }finally{stop(workers,gate);}
     }
     @Test void slowConfigurationDoesNotBlockAPinnedDestinationWithCachedTechnicalToken() throws Exception {
         var gate=new Gate();
-        var settings=new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of("development",false,
-            "services",Map.of("manager","https://manager.test/","hub","https://manager.test/"),"productionServices",Map.of("manager","https://manager.test/"),
-            "allowedProductionHosts",List.of("manager.test"),"technicalLogin","fixture-user","technicalPassword","fixture-password")));
+
+        var settings = new MobileSettings(new MockEnvironment()
+                        .withProperty("confianca.mobile.allowed-production-hosts", "manager.test")
+                        .withProperty("confianca.mobile.technical-login", "fixture-user")
+                        .withProperty("confianca.mobile.technical-password", "fixture-password").withProperty("confianca.mobile.services.manager", "https://manager.test/")
+                        .withProperty("confianca.mobile.services.hub", "https://manager.test/")
+                        .withProperty("confianca.mobile.production-services.manager", "https://manager.test/"));
         var upstream=new MobileUpstream(settings){
             @Override protected JsonNode request(String url,String method,JsonNode body,String authorization){
                 if(url.endsWith("user/auth"))return JSON.valueToTree(Map.of("token","fixture-token"));
@@ -136,14 +141,14 @@ class MobileSessionAvailabilityTest {
         }finally{workers.shutdownNow();assertTrue(workers.awaitTermination(2,TimeUnit.SECONDS));}
     }
 
-    @Test void abandonedIdentificationsExpireSoonAndSuccessfulValidationGetsFullSessionLifetime() {
+    @Test void identificationExpiresSoonAndPasswordStartsFullSessionLifetime() {
         var upstream=new Upstream();var sessions=new MobileSessions(upstream);
-        var pending=session(sessions,start(sessions,"fixture.pending"));
+        var pending=session(sessions,sessions.start("fixture.pending",null,DEVICE,"192.0.2.1"));
         assertFalse(pending.primary);
         assertTrue(pending.until.isBefore(java.time.Instant.now().plusSeconds(1801)));
         assertTrue(pending.until.isAfter(java.time.Instant.now().plusSeconds(1790)));
-        sessions.sendCode(pending,"sms");sessions.validateCode(pending,upstream.code);
-        assertTrue(pending.primary);
-        assertTrue(pending.until.isAfter(java.time.Instant.now().plus(java.time.Duration.ofDays(19))));
+        var authenticated=session(sessions,start(sessions,"fixture.pending"));
+        assertTrue(authenticated.primary);
+        assertTrue(authenticated.until.isAfter(java.time.Instant.now().plus(java.time.Duration.ofDays(19))));
     }
 }

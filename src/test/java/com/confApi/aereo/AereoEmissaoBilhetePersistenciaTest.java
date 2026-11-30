@@ -68,32 +68,42 @@ class AereoEmissaoBilhetePersistenciaTest {
 
     @AfterEach void restore() { UrlConfig.URL_CONFIANCA_HUB=hubOriginal; UrlConfig.URL_CONFIANCA_MANAGER=managerOriginal; }
 
-    @Test void statusEmitidaPermiteGravarBilheteEConfirmarVinculoAntesDoSucesso() {
-        iniciar(3, "[]"); gravar(HttpStatus.CREATED);
-        releitura(reservaJson(3,"["+BILHETE+"]")); concluir();
+    @Test void confirmaGravacaoDoBilheteAntesDeMarcarComoEmitida() {
+        iniciar(1, "[]"); gravar(HttpStatus.CREATED);
+        confirmarCompleta();
         assertNull(client.emitir(entrada,false).getMsg()); server.verify();
     }
 
-    @ParameterizedTest @ValueSource(ints={1,2})
-    void naoGravaBilheteQuandoManagerNaoConfirmouStatusEmitida(int status) {
-        iniciar(status,"[]");
-        assertTrue(client.emitir(entrada,false).getMsg().contains("estado emitido")); server.verify();
+    @Test void naoNotificaQuandoManagerNaoConfirmouStatusEmitida() {
+        iniciar(1, "[]");
+        gravar(HttpStatus.CREATED);
+        String bilhetes = "[" + BILHETE + "]";
+        releitura(reservaJson(1, bilhetes));
+        marcarEmitida();
+        releitura(reservaJson(1, bilhetes));
+        assertTrue(client.emitir(entrada, false).getMsg().contains("estado emitido"));
+        server.verify();
     }
 
+    @Test void naoGravaBilhetesDeReservaCancelada() {
+        iniciar(2, "[]");
+        assertTrue(client.emitir(entrada, false).getMsg().contains("mesma reserva"));
+        server.verify();
+    }
     @Test void falhaAoGravarBilheteNaoViraSucesso() {
-        iniciar(3,"[]"); gravar(HttpStatus.INTERNAL_SERVER_ERROR);
+        iniciar(1,"[]"); gravar(HttpStatus.INTERNAL_SERVER_ERROR);
         assertTrue(client.emitir(entrada,false).getMsg().contains("gravação dos bilhetes")); server.verify();
     }
 
     @Test void resposta201SemBilheteNaReleituraNaoViraSucesso() {
-        iniciar(3,"[]"); gravar(HttpStatus.CREATED); releitura(reservaJson(3,"[]"));
+        iniciar(1,"[]"); gravar(HttpStatus.CREATED); releitura(reservaJson(1,"[]"));
         assertTrue(client.emitir(entrada,false).getMsg().contains("gravação dos bilhetes")); server.verify();
     }
 
     @ParameterizedTest @ValueSource(strings={"cancelado","outraReserva","outroPassageiro","outroBilhete"})
     void releituraExigeBilheteAtivoNaMesmaReservaEPassageiro(String caso) {
-        iniciar(3,"[]"); gravar(HttpStatus.CREATED);
-        String confirmada=reservaJson(3,"["+BILHETE+"]");
+        iniciar(1,"[]"); gravar(HttpStatus.CREATED);
+        String confirmada=reservaJson(1,"["+BILHETE+"]");
         confirmada=switch(caso) {
             case "cancelado" -> confirmada.replace("\"dataCancelamento\":null","\"dataCancelamento\":1794316541000");
             case "outraReserva" -> confirmada.replace("\"codgReservaAereo\":77","\"codgReservaAereo\":78");
@@ -105,24 +115,24 @@ class AereoEmissaoBilhetePersistenciaTest {
     }
 
     @Test void bilheteJaPersistidoNaoEhInseridoOutraVez() {
-        iniciar(3,"["+BILHETE+"]"); releitura(reservaJson(3,"["+BILHETE+"]")); concluir();
+        iniciar(1,"["+BILHETE+"]"); confirmarCompleta();
         assertNull(client.emitir(entrada,false).getMsg()); server.verify();
     }
 
     @Test void passageiroSemVinculoNaoEhIgnorado() {
-        iniciar(3,"[]"); entrada.getPassageiros().get(0).setCodgPassageiroDb(89);
+        iniciar(1,"[]"); entrada.getPassageiros().get(0).setCodgPassageiroDb(89);
         entrada.getPassageiros().get(0).setNome("OUTRO");
         assertTrue(client.emitir(entrada,false).getMsg().contains("passageiro")); server.verify();
     }
 
     @Test void erroNoRetornoComBilhetesConfirmadosAtualizaBancoSemReemitir() {
         retornoEmissao="{\"exception\":{\"message\":\"Retorno inconclusivo\"}}";
-        iniciar(3,"[]"); gravar(HttpStatus.CREATED); releitura(reservaJson(3,"["+BILHETE+"]")); concluir();
+        iniciar(1,"[]"); gravar(HttpStatus.CREATED); confirmarCompleta();
         assertNull(client.emitir(entrada,false).getMsg()); server.verify();
     }
     @Test void erroHttpComBilhetesConfirmadosAtualizaBancoSemReemitir() {
         erroHttp=true;
-        iniciar(3,"[]"); gravar(HttpStatus.CREATED); releitura(reservaJson(3,"["+BILHETE+"]")); concluir();
+        iniciar(1,"[]"); gravar(HttpStatus.CREATED); confirmarCompleta();
         assertNull(client.emitir(entrada,false).getMsg()); server.verify();
     }
     @ParameterizedTest @ValueSource(strings={"[]","[{\"localizador\":\"OUTRO1\"}]"})
@@ -131,6 +141,7 @@ class AereoEmissaoBilhetePersistenciaTest {
         server.expect(requestTo("http://fixture/hub/api/aereo/consultar")).andRespond(withSuccess("{\"reservas\":"+reservas+"}",MediaType.APPLICATION_JSON));
         assertEquals("SSR FOID",client.emitir(entrada,false).getMsg());server.verify();
     }
+
     @ParameterizedTest @NullSource @ValueSource(ints={0,-1})
     void chaveInternaInvalidaBloqueiaEmissaoEConsultaMesmoComBackOffice(Integer codigoInterno) {
         entrada.getAgencia().setCodgAgencia(codigoInterno);
@@ -138,6 +149,95 @@ class AereoEmissaoBilhetePersistenciaTest {
 
         assertTrue(client.emitir(entrada, false).getMsg().contains("Código interno da agência"));
         server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"completa", "idsFornecedor", "semBilhete", "passageiroOmitido", "homonimoAmbiguo", "bilheteRepetido"})
+    void confereDoisPassageirosDaReservaAntesDeFinalizar(String cenario) throws Exception {
+        ReflectionTestUtils.setField(client, "aereoService", new AereoService());
+        var documentos = new com.fasterxml.jackson.databind.ObjectMapper().readValue("""
+                {"documentosPassageiros":[
+                  {"idPassageiro":"7","nome":"PASSAGEIRO","sobrenome":"TESTE","documento":{"tipo":1,"numero":"01234567890"}},
+                  {"idPassageiro":"8","nome":"PASSAGEIRO","sobrenome":"TESTE","documento":{"tipo":1,"numero":"11122233344"}}
+                ]}
+                """, ReservaAereoModel.class);
+        entrada.setDocumentosPassageiros(documentos.getDocumentosPassageiros());
+
+        server.expect(requestTo("http://fixture/hub/api/aereo/emitir"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.agencia.codgAgenciaInterno").value(99))
+                .andExpect(jsonPath("$.documentosPassageiros[0].idPassageiro").value("7"))
+                .andExpect(jsonPath("$.documentosPassageiros[1].idPassageiro").value("8"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+
+        boolean usaIds = "idsFornecedor".equals(cenario);
+        boolean semNomesDoMeio = usaIds || "homonimoAmbiguo".equals(cenario);
+        boolean completa = usaIds || "completa".equals(cenario);
+        String meio1 = semNomesDoMeio ? "" : "ALFA";
+        String meio2 = semNomesDoMeio ? "" : "BETA";
+        String p1 = passageiroDoFornecedor(meio1, usaIds ? "1" : "", "999-0000000001");
+        String p2 = passageiroDoFornecedor(meio2, usaIds ? "2" : "", switch (cenario) {
+            case "semBilhete" -> null;
+            case "bilheteRepetido" -> "9990000000001";
+            default -> "999-0000000002";
+        });
+        String passageiros = "passageiroOmitido".equals(cenario) ? p1 : p2 + "," + p1;
+        server.expect(requestTo("http://fixture/hub/api/aereo/consultar"))
+                .andExpect(jsonPath("$.agencia.codgAgenciaInterno").value(99))
+                .andRespond(withSuccess("""
+                        {"reservas":[{"localizador":"ABC123","status":"Emitida","sistema":"Wooba",
+                          "valorReserva":{"valorBase":{"total":200}},"passageiros":[%s]}]}
+                        """.formatted(passageiros), MediaType.APPLICATION_JSON));
+        releitura(reservaDoisPassageiros(1, "[]", "[]"));
+        if (completa) {
+            gravar(89, "999-0000000002", HttpStatus.CREATED);
+            gravar(HttpStatus.CREATED);
+            String segundo = BILHETE.replace("0000000001", "0000000002").replace(":91", ":92");
+            releitura(reservaDoisPassageiros(1, "[" + BILHETE + "]", "[" + segundo + "]"));
+            marcarEmitida();
+            releitura(reservaDoisPassageiros(3, "[" + BILHETE + "]", "[" + segundo + "]"));
+            concluir();
+        }
+
+        var resultado = client.emitir(entrada, false);
+        if (completa) {
+            assertNull(resultado.getMsg());
+            assertEquals(List.of(89, 88), resultado.getPassageiros().stream().map(PassageiroModel::getCodgPassageiroDb).toList());
+        } else {
+            assertTrue(resultado.getMsg().contains("todos os passageiros"));
+        }
+        server.verify();
+    }
+
+    private String passageiroDoFornecedor(String meio, String id, String bilhete) {
+        return """
+                {"nome":"PASSAGEIRO","nomeDoMeio":"%s","sobrenome":"TESTE","idPassageiro":"%s","bilhetes":[%s]}
+                """.formatted(meio, id, bilhete == null ? "" : """
+                {"numero":"%s","status":"Ativa"}
+                """.formatted(bilhete));
+    }
+
+    private String reservaDoisPassageiros(int status, String bilhetes1, String bilhetes2) {
+        return """
+                {"codgReservaAereo":77,"localizador":"ABC123","status":%d,
+                 "codgUsuarioCriacao":{"codgUsuario":42,"loginUsuario":"fixture"},
+                 "passageiros":[
+                   {"codgPassageiro":88,"nomePassageiro":"PASSAGEIRO","meioNomePassageiro":"ALFA","sobrenomePassageiro":"TESTE","idPassageiroCia":"1","bilhetes":%s},
+                   {"codgPassageiro":89,"nomePassageiro":"PASSAGEIRO","meioNomePassageiro":"BETA","sobrenomePassageiro":"TESTE","idPassageiroCia":"2","bilhetes":%s}
+                 ]}
+                """.formatted(status, bilhetes1, bilhetes2);
+    }
+
+    private void marcarEmitida() {
+        server.expect(requestTo(BASE + "reservaAereo/emitir/77")).andExpect(method(HttpMethod.PUT)).andRespond(withSuccess());
+    }
+
+    private void confirmarCompleta() {
+        String bilhetes = "[" + BILHETE + "]";
+        releitura(reservaJson(1, bilhetes));
+        marcarEmitida();
+        releitura(reservaJson(3, bilhetes));
+        concluir();
     }
 
     private void iniciar(int status,String bilhetes) {
@@ -149,8 +249,6 @@ class AereoEmissaoBilhetePersistenciaTest {
         server.expect(requestTo("http://fixture/hub/api/aereo/consultar"))
             .andExpect(jsonPath("$.agencia.codgAgenciaInterno").value(99))
             .andRespond(withSuccess("{\"reservas\":[{\"localizador\":\"ABC123\"}]}",MediaType.APPLICATION_JSON));
-        server.expect(requestTo(BASE+"reservaAereo/emitir/77"))
-            .andExpect(method(HttpMethod.PUT)).andRespond(withSuccess());
         releitura(reservaJson(status,bilhetes));
     }
     private String reservaJson(int status,String bilhetes) {
@@ -158,9 +256,13 @@ class AereoEmissaoBilhetePersistenciaTest {
             +",\"passageiros\":[{\"codgPassageiro\":88,\"nomePassageiro\":\"PASSAGEIRO\",\"sobrenomePassageiro\":\"TESTE\",\"bilhetes\":"+bilhetes+"}]}";
     }
     private void gravar(HttpStatus status) {
+        gravar(88, "999-0000000001", status);
+    }
+
+    private void gravar(int codgPassageiro, String numero, HttpStatus status) {
         server.expect(requestTo(BASE+"bilheteAereo")).andExpect(method(HttpMethod.POST))
-            .andExpect(jsonPath("$.codgPassageiro.codgPassageiro").value(88))
-            .andExpect(jsonPath("$.numrBilhete").value("999-0000000001"))
+            .andExpect(jsonPath("$.codgPassageiro.codgPassageiro").value(codgPassageiro))
+            .andExpect(jsonPath("$.numrBilhete").value(numero))
             .andExpect(jsonPath("$.status").value(1)).andRespond(withStatus(status));
     }
     private void releitura(String json) {

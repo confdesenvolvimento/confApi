@@ -1,5 +1,7 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
+
 import org.junit.jupiter.api.Test;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
@@ -8,7 +10,7 @@ class MobileTokenResponseTest {
     private static final String KEY="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     private static final String ENCRYPTED="EBESExQVFhcYGRobTc6sJL/zQ6VQQSQPzDgIzeqzK7w=";
     private MobileSettings settings(String key) {
-        return new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of("cserviceTokenResponseKey",key)));
+        return new MobileSettings(new MockEnvironment().withProperty("confianca.mobile.cservice-token-response-key", key));
     }
     @Test void decryptsKnownAppFixturePreservingTrackingAndLeadingZeros() {
         var original=MobileUpstream.JSON.valueToTree(Map.of("valor",ENCRYPTED,"trackingToken","tracking","status","ATIVO","sequencia",7));

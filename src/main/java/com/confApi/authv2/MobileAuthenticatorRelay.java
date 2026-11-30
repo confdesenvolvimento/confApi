@@ -57,10 +57,10 @@ public class MobileAuthenticatorRelay {
         catch(com.fasterxml.jackson.core.JsonProcessingException e) { throw new V2.Failure(400); }
         catch(IOException e) { throw new V2.Failure(503); }
     }
-    protected String gatewayToken() { return V2.token("AUTH_V2_MANAGER_TOKEN_FILE"); }
+    protected String gatewayToken() { return V2.token("AUTH_V2_MANAGER_TOKEN"); }
     protected ResponseEntity<?> forward(String path,String method,byte[] body,Map<String,String> headers) {
         try {
-            String base=V2.setting("AUTH_V2_MANAGER_URL");URI uri=URI.create(base);
+            String base=V2.managerUrl();URI uri=URI.create(base);
             if((!"https".equals(uri.getScheme())&&!localDevelopment.allows(uri))||uri.getHost()==null||uri.getUserInfo()!=null||uri.getQuery()!=null||uri.getFragment()!=null||base.endsWith("/"))throw new V2.Failure(503);
             var builder=HttpRequest.newBuilder(URI.create(base+path)).timeout(Duration.ofSeconds(12)).header("Accept","application/json").header("Content-Type","application/json");
             headers.forEach(builder::header);

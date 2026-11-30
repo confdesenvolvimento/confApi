@@ -1,5 +1,7 @@
 package com.confApi.mobile;
 
+import org.springframework.mock.env.MockEnvironment;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,9 +21,10 @@ class MobileTokenGatewayTest {
     MobileUpstream upstream; MockMvc mvc; String access;
     String device="00000000-0000-4000-8000-000000000001";
     @BeforeEach void setup() {
-        var settings=new MobileSettings(MobileUpstream.JSON.valueToTree(Map.of(
-            "cserviceLogin","integration","cservicePassword","private-password",
-            "cserviceTokenResponseKey","000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")));
+        var settings=new MobileSettings(new MockEnvironment()
+                .withProperty("confianca.mobile.cservice-login", "integration")
+                .withProperty("confianca.mobile.cservice-password", "private-password")
+                .withProperty("confianca.mobile.cservice-token-response-key", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
         upstream=spy(new MobileUpstream(settings));
         doReturn(MobileUpstream.JSON.valueToTree(Map.of("login","fixture","id",42,"tokenAcesso","0004TESTE")))
             .when(upstream).call(eq("manager"),eq("usuario/auth"),eq("POST"),any());
