@@ -4,6 +4,8 @@ import com.confApi.carros.dto.*;
 import com.confApi.confApp.ConfAppResp;
 import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
+import com.confApi.hub.telegram.TelegramService;
+import com.confApi.hub.telegram.dto.MensagemRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
@@ -24,6 +26,9 @@ public class HubCarroClient {
 
     @Autowired
     private ConfAppService confAppService;
+
+    @Autowired
+    public TelegramService telegramService;
 
     public HubCarroClient(RestTemplate hubRestTemplate) {
         this.restTemplate = hubRestTemplate;
@@ -53,6 +58,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro pesquisar disponibilidade carro", e);
             LOG.log(Level.SEVERE,"Erro ao pesquisar disponibilidade de carros no HUB", e);
             return null;
         }
@@ -82,6 +88,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro selecionar carro", e);
             LOG.log(Level.SEVERE,"Erro ao pesquisar disponibilidade de carros no HUB", e);
             return null;
         }
@@ -130,6 +137,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro reservar carro", e);
             LOG.log(Level.SEVERE,"Erro ao reservar carro no HUB", e);
             return null;
         }
@@ -176,6 +184,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro consultar reserva carro", e);
             LOG.log(Level.SEVERE,"Erro ao pesquisar disponibilidade de carros no HUB", e);
             return null;
         }
@@ -208,6 +217,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro cancelar reserva carro", e);
             LOG.log(Level.SEVERE,"Erro ao pesquisar disponibilidade de carros no HUB", e);
             return null;
         }
@@ -240,6 +250,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro obter formas de pagamento carro", e);
             LOG.log(Level.SEVERE,"Erro ao pesquisar disponibilidade de carros no HUB", e);
             return null;
         }
@@ -272,6 +283,7 @@ public class HubCarroClient {
             return null;
 
         } catch (Exception e) {
+            logErro("Erro no emitir carro", e);
             LOG.log(Level.SEVERE,"Erro ao pesquisar disponibilidade de carros no HUB", e);
             return null;
         }
@@ -284,5 +296,14 @@ public class HubCarroClient {
         headers.setBearerAuth(bearerToken);
         com.confApi.operacao.RastreioReserva.propagar(headers);
         return headers;
+    }
+
+    private void logErro(String mensagem, Exception e) {
+        MensagemRequest msg = new MensagemRequest(mensagem + ": " + e.getMessage());
+        msg.setMetodo(Thread.currentThread().getStackTrace()[2].getMethodName());
+        msg.setClasse(this.getClass().getSimpleName());
+        msg.setProjeto("CONFAPI");
+
+        telegramService.enviarLogDeErros(msg);
     }
 }
