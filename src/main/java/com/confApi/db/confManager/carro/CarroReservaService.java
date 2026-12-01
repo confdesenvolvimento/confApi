@@ -10,6 +10,8 @@ import com.confApi.db.confManager.carro.dto.SalvarReservaCarroResponseDTO;
 import com.confApi.db.confManager.recebimento.Recebimento;
 import com.confApi.db.confManager.sistema.Sistema;
 import com.confApi.hub.carro.HubCarroClient;
+import com.confApi.hub.telegram.TelegramService;
+import com.confApi.hub.telegram.dto.MensagemRequest;
 import com.confApi.model.RecebimentoModel;
 import com.confApi.recebimento.PagamentoRedeEmConferencia;
 import com.confApi.recebimento.RecebimentoService;
@@ -39,6 +41,9 @@ public class CarroReservaService {
     @Autowired
     private HubCarroClient hubCarroClient;
 
+    @Autowired
+    public TelegramService telegramService;
+
     public CarroReservaService(RestTemplate restTemplate) {
         this.restTemplate = restTemplate;
     }
@@ -67,6 +72,7 @@ public class CarroReservaService {
             return Collections.emptyList();
 
         } catch (Exception e) {
+            logErro("Erro no findAllReservas carro", e);
             return Collections.emptyList();
         }
     }
@@ -194,6 +200,7 @@ public class CarroReservaService {
         } catch (PagamentoRedeEmConferencia pendente) {
             throw pendente;
         } catch (Exception e) {
+            logErro("Erro no reservar carro", e);
             if (localizadorConfirmado != null) return pendenteManager(localizadorConfirmado);
             if (recebimento != null && recebimento.getCodgRecebimento() != null) {
                 throw PagamentoRedeEmConferencia.doRecebimento(recebimento);
@@ -297,6 +304,7 @@ public class CarroReservaService {
             return resultadoHub;
 
         } catch (Exception e) {
+            logErro("Erro no cancelar reserva carro", e);
             if (fornecedorConfirmou) {
                 return erroCancelamento("O fornecedor confirmou o cancelamento, mas não foi possível atualizar "
                         + "a reserva no sistema. Consulte a reserva para sincronizar o status.");
@@ -445,6 +453,7 @@ public class CarroReservaService {
             );
 
         } catch (Exception e) {
+            logErro("Erro no consultar reserva carro", e);
             return CarroReservaOperacaoResponseDTO.erro(
                     "ERRO: Não foi possível consultar a reserva de carro."
             );
@@ -963,5 +972,14 @@ public class CarroReservaService {
 
     private boolean isBlank(String value) {
         return value == null || value.trim().isEmpty();
+    }
+
+    private void logErro(String mensagem, Exception e) {
+        MensagemRequest msg = new MensagemRequest(mensagem + ": " + e.getMessage());
+        msg.setMetodo(Thread.currentThread().getStackTrace()[2].getMethodName());
+        msg.setClasse(this.getClass().getSimpleName());
+        msg.setProjeto("CONFAPI");
+
+        telegramService.enviarLogDeErros(msg);
     }
 }
