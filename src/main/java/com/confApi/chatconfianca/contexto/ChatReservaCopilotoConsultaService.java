@@ -80,7 +80,7 @@ public class ChatReservaCopilotoConsultaService {
             JsonNode original=existente==null?null:mapper.readTree(existente);
             ObjectNode raiz=original instanceof ObjectNode?(ObjectNode)original:mapper.createObjectNode();
             raiz.set("copilotoRegras",payload);
-            // O encerramento desta tarefa e uma barreira para referencias mais antigas, inclusive em caso de erro.
+            // Registra o resultado mais recente. Somente uma referência confirmada pode ser reconsultada.
             ObjectNode referencia=((ObjectNode)payload).deepCopy();
             referencia.put("schema",ChatAjudaContextualHistorico.SCHEMA);
             referencia.put("intencao","aereo.regra_tarifaria");

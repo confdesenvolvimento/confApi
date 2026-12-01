@@ -28,6 +28,12 @@ public class MobileSettings {
         return value;
     }
 
+    String alertaTarifaDelegacaoSecret() {
+        String secret = properties.getProperty("ALERTA_TARIFA_MOBILE_DELEGACAO_SECRET", "");
+        if (secret.isBlank() || secret.length() < 32) throw new MobileFailure(503, "CONFIGURACAO_INDISPONIVEL");
+        return secret;
+    }
+
     String initial(String service) {
         return validate(properties.getProperty("confianca.mobile.services." + service, ""));
     }

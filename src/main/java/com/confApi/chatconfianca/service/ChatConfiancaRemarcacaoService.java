@@ -738,6 +738,16 @@ public class ChatConfiancaRemarcacaoService {
                 escolha.setOpcao(null);
                 escolha.setFamilia(null);
             }
+            Integer primeiroTrecho = proximoTrechoPendente(indicesTrechosSimulacao(simulacao), selecao);
+            if (primeiroTrecho != null && !primeiroTrecho.equals(simulacao.getTrechoIndice())) {
+                RemarcacaoRequest.Pesquisar criterios = selecao.getTrechos().stream()
+                        .filter(escolha -> primeiroTrecho.equals(escolha.getTrechoIndice()))
+                        .map(SelecaoTrechoPersistida::getCriteriosPesquisa)
+                        .filter(java.util.Objects::nonNull)
+                        .findFirst().orElse(null);
+                ativarTrecho(simulacao, trecho(reserva, primeiroTrecho), primeiroTrecho);
+                simulacao.setCriteriosJson(criterios == null ? null : json(criterios));
+            }
         }
         simulacao.setOfertaSelecionadaJson(json(selecao));
         simulacao.setCalculoJson(null);

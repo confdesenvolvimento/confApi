@@ -218,19 +218,26 @@ public class MobileUpstream {
         return value.trim();
     }
     Response forward(String service,String path,String query,String method,byte[] body,String contentType) {
-        return forward(service,path,query,method,body,contentType,null);
+        return forward(service,path,query,method,body,contentType,Map.of());
     }
     Response forwardWithIdentity(String path,String query,String method,byte[] body,String contentType,String delegation) {
         if (!path.startsWith("v1/chat-confianca/")) throw new MobileFailure(404,"ROTA_INDISPONIVEL");
-        return forward("confapi",path,query,method,body,contentType,delegation);
+        return forward("confapi",path,query,method,body,contentType,Map.of(MobileChatDelegations.HEADER,delegation));
     }
-    private Response forward(String service,String path,String query,String method,byte[] body,String contentType,String delegation) {
+    Response forwardAlertaTarifa(String path,String method,byte[] body,String contentType,MobileSessions.Session session,
+                               String agencia,String unidade) {
+        if (!MobileRoutes.alertasProprios("manager", method, path)) throw new MobileFailure(404, "ROTA_INDISPONIVEL");
+        var headers = MobileAlertaTarifaDelegacao.headers(session, agencia, unidade, method, path,
+                Instant.now().getEpochSecond(), settings.alertaTarifaDelegacaoSecret());
+        return forward("manager",path,null,method,body,contentType,headers);
+    }
+    private Response forward(String service,String path,String query,String method,byte[] body,String contentType,Map<String,String> headers) {
         try {
             String uri=destination(service)+path+(query==null?"":"?"+query);
             String credential=technicalToken();
             var builder=HttpRequest.newBuilder(URI.create(uri)).timeout(Duration.ofMinutes(3)).header("Authorization","Bearer "+credential).header("Accept","*/*");
             if(contentType!=null)builder.header("Content-Type",contentType);
-            if(delegation!=null)builder.header(MobileChatDelegations.HEADER,delegation);
+            headers.forEach(builder::header);
             var response=http.send(builder.method(method,body.length==0?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofByteArray(body)).build(),HttpResponse.BodyHandlers.ofInputStream());
             if(response.statusCode()>=300&&response.statusCode()<400){response.body().close();throw new MobileFailure(502,"REDIRECIONAMENTO_NAO_PERMITIDO");}
             if(response.statusCode()==401){response.body().close();throw integrationAuthenticationFailure(credential);}

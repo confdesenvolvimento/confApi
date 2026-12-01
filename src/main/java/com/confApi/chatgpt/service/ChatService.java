@@ -394,6 +394,12 @@ public class ChatService {
         });
     }
 
+    public static final class ClassificacaoIndisponivel extends java.io.UncheckedIOException {
+        public ClassificacaoIndisponivel(IOException causa) {
+            super(causa);
+        }
+    }
+
     public List<String> actionApis(List<ChatMessageDTO> messages, ConversationRequestDTO req) {
         return actionApis(messages, req, null);
     }
@@ -419,7 +425,7 @@ public class ChatService {
                 String classificada = conversationAgentIA(req.input());
                 if (classificada != null && !classificada.isBlank()) keyword = classificada.trim();
             } catch (IOException e) {
-                throw new RuntimeException(e);
+                throw new ClassificacaoIndisponivel(e);
             }
         }
         List<String> keywords = new ArrayList<>(Optional.ofNullable(req.keywords()).orElseGet(ArrayList::new));

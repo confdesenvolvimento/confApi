@@ -15,7 +15,8 @@ final class MobileRoutes {
             "GET passageiroBase/search/[^/]+/[0-9]+/[0-9]+",
             "GET notificacao/(?:login/[^/]+(?:/lido/[01])?|[0-9]+)",
             "GET (?:token/[^/]+|tokenNumber/(?:number/)?[0-9]+)",
-            "GET alertas/(?:ativos|usuariostatus/[0-9]+)","POST alertas","PUT alertas/desativar/[0-9]+",
+            "GET alertas/(?:ativos|usuariostatus/[0-9]+|meus)","POST alertas(?:/meus(?:/lote)?)?",
+            "PUT alertas/(?:desativar/[0-9]+|meus/[0-9]+/(?:meta|desativar))",
             "GET reservaAereo/(?:[0-9]+|localizador/[^/]+|consultarReservas/localizador)",
             "PUT reservaAereo/(?:atualizarReserva/)?[0-9]+","POST reservaAereo/saveapp","PUT bilheteAereo/cancelar/[^/]+",
             "POST reservaHotel(?:/consultarReservasGeral)?","GET reservaHotel/localizador/[^/]+","PUT reservaHotel/cancelar/[0-9]+",
@@ -35,9 +36,15 @@ final class MobileRoutes {
             "POST v1/(?:ai/(?:stt|sttrequest|conversation/chat)|ia/assistant/field)",
             "GET v1/chat-confianca/(?:sessao/[0-9]+|departamentos(?:-opcoes)?/usuario/[0-9]+|historico/solicitante/[0-9]+|conversas/[^/]+(?:/mensagens)?|remarcacoes/(?:reservas-emitidas|[0-9]+)|anexos/[^/]+/download|notificacoes/resumo/[0-9]+)",
             "POST v1/chat-confianca/(?:conversas(?:/encerrar)?|remarcacoes/iniciar|remarcacoes/[^/]+/(?:trecho|passageiros|pesquisar|simular|forma-pagamento|encaminhar|voltar)|mensagens|ia/(?:perguntar|encaminhar-atendente)|leituras|anexos|avaliacoes|conversas/[^/]+/faturas/[^/]+/documentos/[^/]+/download)"),
-        "cache",List.of("POST CacheAereo/(?:buscarTarifas|disponibilidadewooba|aereo/melhores-ofertas(?:/ida-volta)?)","GET cacheHotel/oportunidades(?:/pacotes)?"),
+        "cache",List.of("POST CacheAereo/(?:buscarTarifas|disponibilidadewooba|aereo/melhores-ofertas(?:/ida-volta)?|alerta-tarifa/faixa)","GET cacheHotel/oportunidades(?:/pacotes)?"),
         "cservice",List.of("POST api/token/(?:(?:mobile/)?gerartoken/[^/]+/[0-9]+|mobile/status)"),
         "email",List.of("GET sendSolicitacaoAcesso/[0-9]+"));
+    static boolean alertasProprios(String service, String method, String path) {
+        return "manager".equals(service) && (("GET".equals(method) && "alertas/meus".equals(path))
+                || ("POST".equals(method) && path.matches("alertas/meus(?:/lote)?"))
+                || ("PUT".equals(method) && path.matches("alertas/meus/[0-9]+/(?:meta|desativar)")));
+    }
+
     static void require(String service,String method,String path,String query) {
         if(path.isBlank()||path.startsWith("/")||path.contains("\\")||path.contains(";")||path.contains("//"))throw new MobileFailure(404,"ROTA_INDISPONIVEL");
         String decoded;

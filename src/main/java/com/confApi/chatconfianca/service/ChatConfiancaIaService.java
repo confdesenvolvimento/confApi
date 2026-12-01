@@ -30,6 +30,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.confApi.chatconfianca.v2.ChatV2Planner;
@@ -97,10 +98,22 @@ public class ChatConfiancaIaService {
     }
     @org.springframework.beans.factory.annotation.Value("${chat-confianca.observabilidade.build:}")
     private String observabilidadeBuild;
+    private String buildEmpacotado;
     @org.springframework.beans.factory.annotation.Value("${chat-confianca.observabilidade.ambiente:}")
     private String observabilidadeAmbiente;
     @org.springframework.beans.factory.annotation.Value("${chat-confianca.observabilidade.teste:false}")
     private boolean observabilidadeTeste;
+
+    @Autowired(required = false)
+    void setBuildProperties(BuildProperties build) {
+        if (build.getVersion() != null && build.getTime() != null) {
+            buildEmpacotado = build.getVersion() + "-" + build.getTime().toString().replace(":", "");
+        }
+    }
+
+    private String buildObservabilidade() {
+        return isBlank(observabilidadeBuild) ? buildEmpacotado : observabilidadeBuild;
+    }
 
     @Autowired(required = false)
     public void setRespostaTi(ChatIaTiRespostaService service) { this.respostaTi = service; }
@@ -215,7 +228,8 @@ public class ChatConfiancaIaService {
                         && Objects.equals(m.getRemetenteCodgUsuario(), request.getCodgUsuario())).count());
         boolean tiAplicada = pilotoTi != null && pilotoTi.aplicada();
         ChatResponseDTO respostaConfia = tiAplicada ? pilotoTi.resposta()
-                : chamarConfia(request, sessao, historico, decisao, planoV2, conversa.getId());
+                : chamarConfia(request, sessao, historico, decisao, planoV2, conversa.getId(),
+                        mensagemUsuario == null ? null : mensagemUsuario.getId());
         if (operacionalSolicitado) {
             Conversa atual=chatConfiancaService.buscarConversaNaSessao(conversa.getId(),request.getCodgUsuario(),sessao);
             if(atual==null) throw new RegraDeNegocioException(409,"A conversa nao esta mais disponivel para este resumo.");
@@ -314,7 +328,7 @@ public class ChatConfiancaIaService {
                         conversa.getId(), "Pesquisa preparada para abertura no portal. Nenhuma reserva foi efetuada.",
                         ChatResultadoTurno.anexar(payloadPesquisa.toString(), objectMapper, conversa.getId(),
                                 mensagemUsuario == null ? null : mensagemUsuario.getId(), decisao, planoV2,
-                                respostaConfia, "PESQUISA_PREPARADA", observabilidadeBuild, observabilidadeAmbiente, observabilidadeTeste)));
+                                respostaConfia, "PESQUISA_PREPARADA", buildObservabilidade(), observabilidadeAmbiente, observabilidadeTeste)));
             conversa=aplicarEncaminhamentoConfirmado(request,response,conversa);
             if (respostaTi != null) respostaTi.registrar(pilotoTi);
             compararConfiguracao(conversa, mensagemUsuario, sessao, decisao, planoV2, request, departamentosRoteamento);
@@ -361,7 +375,7 @@ public class ChatConfiancaIaService {
                 resposta,
                 ChatResultadoTurno.anexar(metadadosResposta,
                         objectMapper, conversa.getId(), mensagemUsuario == null ? null : mensagemUsuario.getId(),
-                        decisao, planoV2, respostaConfia, null, observabilidadeBuild, observabilidadeAmbiente, observabilidadeTeste)
+                        decisao, planoV2, respostaConfia, null, buildObservabilidade(), observabilidadeAmbiente, observabilidadeTeste)
         );
         response.setMensagemBot(mensagemBot);
 
@@ -458,8 +472,10 @@ public class ChatConfiancaIaService {
     private ChatResponseDTO chamarConfia(PerguntarConfiaRequest request,
                                          SessaoChatResponse sessao,
                                          List<Mensagem> historico,
-                                         ChatConfiancaDecisaoIa decisao, ChatV2Plan planoV2, Long conversaId) {
+                                         ChatConfiancaDecisaoIa decisao, ChatV2Plan planoV2, Long conversaId,
+                                         Long perguntaId) {
         List<ChatMessageDTO> messages = new ArrayList<>();
+        String etapa = "CONSULTA";
         try {
             ChatResponseDTO origem = ChatResultadoTurno.explicarOrigem(
                     request.getMensagem(), conversaId, historico, objectMapper);
@@ -704,6 +720,7 @@ public class ChatConfiancaIaService {
                 return respostaDeterministica;
             }
 
+            etapa = "CONTEXTO";
             messages.add(new ChatMessageDTO("system", profiles.systemPrompt(
                     "confia",
                     codgAgencia,
@@ -712,6 +729,7 @@ public class ChatConfiancaIaService {
             messages.addAll(converterHistorico(historico, request.getCodgUsuario()));
             adicionarMemoriasDecisao(messages, decisao);
 
+            etapa = "ACOES";
             int firstActionMessageIndex = messages.size();
             List<String> keywords;
             if (decisao.isAplicada()) {
@@ -753,22 +771,12 @@ public class ChatConfiancaIaService {
                 metadata.put("contextoLocalMelhoresTarifasAereas", contextoLocalTarifas);
             }
 
+            List<ToolDefinition> ferramentas = tools(request.getMensagem(), messages,
+                    !contextoLocalTarifas.isEmpty(), Objects.toString(contextoLocalTarifas.get("tipoViagem"), null), decisao);
+            etapa = "GERACAO";
             ChatResponseDTO resposta = chatService.chat(
-                    new ChatRequestDTO(
-                            messages,
-                            null,
-                            false,
-                            tools(
-                                    request.getMensagem(),
-                                    messages,
-                                    !contextoLocalTarifas.isEmpty(),
-                                    Objects.toString(
-                                            contextoLocalTarifas.get("tipoViagem"), null),
-                                    decisao),
-                            metadata),
-                    keywords,
-                    null
-            );
+                    new ChatRequestDTO(messages, null, false, ferramentas, metadata), keywords, null);
+            etapa = "RESPOSTA";
             if (resposta == null) {
                 marcarResultadoIa(decisao, null);
                 return null;
@@ -801,21 +809,16 @@ public class ChatConfiancaIaService {
             marcarResultadoIa(decisao, respostaFinal);
             return respostaFinal;
         } catch (Exception ex) {
+            ChatFalhaTurno falha = ChatFalhaTurno.de(etapa, ex);
             decisao.setStatusResultado("ERRO");
-            decisao.setErroCodigo(ex.getClass().getSimpleName());
-            // Log code locations, not exception messages/payloads that may contain credentials or PII.
+            decisao.setErroCodigo(falha.codigo());
             java.util.logging.Logger.getLogger(ChatConfiancaIaService.class.getName()).warning(
-                    "CONFIA_TURNO_ERRO conversa=" + request.getConversaId()
-                    + " tipo=" + ex.getClass().getName() + " pilha="
-                    + java.util.Arrays.toString(ex.getStackTrace()));
-            return new ChatResponseDTO(
-                    null,
-                    null,
-                    new ArrayList<>(),
-                    null,
-                    new ArrayList<>(),
-                    messages,
-                    List.of());
+                    "CONFIA_TURNO_ERRO conversa=" + conversaId + " pergunta=" + perguntaId
+                    + " codigo=" + falha.codigo() + " tipo=" + falha.tipo() + " pilha=" + falha.pontosDoCodigo());
+            var resultado = new ChatMessageDTO("system", "{\"resultadoTarefa\":\"" + falha.resultado() + "\"}");
+            return new ChatResponseDTO(null,
+                    "Não consegui concluir sua solicitação agora. Tente novamente ou escolha Falar com atendente para continuar nesta conversa.",
+                    List.of(), null, List.of(), List.of(resultado), List.of(ChatPedidoOperacional.acaoHumana()));
         }
     }
 

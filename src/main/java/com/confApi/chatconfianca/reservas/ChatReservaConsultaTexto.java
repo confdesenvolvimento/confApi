@@ -15,7 +15,7 @@ import java.util.stream.Collectors;
 public final class ChatReservaConsultaTexto {
     private static final DateTimeFormatter DIA = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter HORA = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-    private static final Set<String> FOCOS = Set.of("LISTA", "CONTAGEM", "CIA", "TRECHOS", "PASSAGEIROS", "BILHETES", "DETALHES");
+    private static final Set<String> FOCOS = Set.of("LISTA", "CONTAGEM", "CIA", "TRECHOS", "PASSAGEIROS", "BILHETES", "DETALHES", "IDENTIFICACAO");
 
     private ChatReservaConsultaTexto() { }
 

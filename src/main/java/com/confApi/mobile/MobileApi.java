@@ -91,6 +91,10 @@ public class MobileApi {
             String grant=delegations.issue(session,method,path,request.getQueryString(),body);
             try { response=upstream.forwardWithIdentity(path,request.getQueryString(),method,body,contentType,grant); }
             finally { delegations.discard(grant); }
+        } else if (MobileRoutes.alertasProprios(service, method, path)) {
+            if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
+            response=upstream.forwardAlertaTarifa(path,method,body,contentType,session,
+                    request.getHeader("X-Agencia-Id"),request.getHeader("X-Unidade-Id"));
         } else response=upstream.forward(service,path,request.getQueryString(),method,body,contentType);
         if(response.status()<200||response.status()>=300) {
             int status=response.status();if(!Set.of(400,401,403,404,405,409,422,429,503).contains(status))status=502;

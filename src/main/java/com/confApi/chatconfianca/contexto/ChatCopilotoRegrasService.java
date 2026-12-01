@@ -105,7 +105,7 @@ public class ChatCopilotoRegrasService {
             return resposta(req,sessao,conversaId,null,"CONSULTA_BLOQUEADA","Nao foi possivel confirmar o acesso e a identificacao desta reserva. Atualize sua sessao e selecione novamente o registro.",List.of());
         } catch (RegraDeNegocioException ex) {
             String status=ex.getStatus()==403?"CONSULTA_BLOQUEADA":"ERRO_INTEGRACAO";
-            return resposta(req,sessao,conversaId,null,status,"Nao foi possivel confirmar a consulta das regras desta reserva agora. Isso nao significa ausencia de regras ou isencao de multa. Tente novamente ou procure o atendimento.",List.of());
+            return resposta(req,sessao,conversaId,ex.getStatus() >= 500 ? item : null,status,"Nao foi possivel confirmar a consulta das regras desta reserva agora. Isso nao significa ausencia de regras ou isencao de multa. Tente novamente ou procure o atendimento.",List.of());
         } catch (RuntimeException ex) {
             return resposta(req,sessao,conversaId,item,"ERRO_INTEGRACAO","Nao foi possivel concluir a consulta das regras desta reserva agora. Isso nao significa ausencia de regras ou isencao de multa. Tente novamente ou procure o atendimento.",List.of());
         }

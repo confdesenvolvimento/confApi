@@ -27,6 +27,10 @@ public final class ChatResultadoTurno {
             observacao.put("resultadoTarefa", resultadoExplicito == null ? resultado(plano, resposta) : resultadoExplicito);
             observacao.put("statusTecnico", decisao == null ? "NAO_INFORMADO" : decisao.getStatusResultado());
             observacao.put("intencaoEfetiva", decisao == null ? null : decisao.getIntencao());
+            if (decisao != null && decisao.getErroCodigo() != null
+                    && decisao.getErroCodigo().matches("[A-Za-z0-9._-]{1,120}")) {
+                observacao.put("erroCodigo", decisao.getErroCodigo());
+            }
             observacao.put("build", identificador(build));
             observacao.put("ambiente", identificador(ambiente));
             observacao.put("instancia", INSTANCIA);

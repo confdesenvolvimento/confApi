@@ -2136,16 +2136,19 @@ public class ChatConfiancaService {
             Set<Long> idsConfia = conversasConfia.stream()
                     .map(Conversa::getId)
                     .collect(Collectors.toSet());
+            List<ConversaEvento> encaminhamentos = listarEventosEncaminhamentoConfia(idsConfia);
+            Set<Long> idsEncaminhadas = encaminhamentos.stream()
+                    .map(ConversaEvento::getConversaId)
+                    .collect(Collectors.toSet());
             Set<Long> idsResolvidasIa = new HashSet<>();
 
             for (Conversa conversa : conversasConfia) {
-                if (conversaResolvidaPelaConfia(conversa)) {
+                if (conversaEncerradaComCategoria(conversa, "RESOLVIDA_IA_AUTO")) {
+                    dashboard.setConfiaAutoEncerradas(dashboard.getConfiaAutoEncerradas() + 1);
+                } else if (conversaEncerradaComCategoria(conversa, "RESOLVIDA_IA")) {
                     dashboard.setConfiaResolvidas(dashboard.getConfiaResolvidas() + 1);
                     idsResolvidasIa.add(conversa.getId());
-                    if (conversaAutoEncerradaPelaConfia(conversa)) {
-                        dashboard.setConfiaAutoEncerradas(dashboard.getConfiaAutoEncerradas() + 1);
-                    }
-                } else if (conversaConfiaEncaminhadaHumano(conversa)) {
+                } else if (conversaConfiaEncaminhadaHumano(conversa, idsEncaminhadas)) {
                     dashboard.setConfiaEncaminhadasHumano(dashboard.getConfiaEncaminhadasHumano() + 1);
                 } else if (conversaConfiaEmAndamento(conversa)) {
                     dashboard.setConfiaEmAndamento(dashboard.getConfiaEmAndamento() + 1);
@@ -2153,7 +2156,7 @@ public class ChatConfiancaService {
             }
 
             preencherNotaMediaConfia(dashboard, idsResolvidasIa);
-            dashboard.setConfiaMotivosEncaminhamento(montarMotivosEncaminhamentoConfia(idsConfia));
+            dashboard.setConfiaMotivosEncaminhamento(montarMotivosEncaminhamentoConfia(encaminhamentos));
         } catch (RuntimeException ex) {
             LOGGER.log(Level.WARNING, "Nao foi possivel calcular indicadores da ConfIA.", ex);
             inicializarIndicadoresConfia(dashboard);
@@ -2171,32 +2174,20 @@ public class ChatConfiancaService {
         dashboard.setConfiaMotivosEncaminhamento(new ArrayList<>());
     }
 
-    private boolean conversaResolvidaPelaConfia(Conversa conversa) {
-        if (conversa == null || conversa.getStatus() != StatusConversa.ENCERRADA) {
+    private boolean conversaEncerradaComCategoria(Conversa conversa, String categoria) {
+        if (conversa.getStatus() != StatusConversa.ENCERRADA || isBlank(conversa.getMotivoEncerramento())) {
             return false;
         }
-        String motivo = conversa.getMotivoEncerramento();
-        return !isBlank(motivo) && motivo.trim().startsWith("RESOLVIDA_IA");
+        String motivo = conversa.getMotivoEncerramento().trim();
+        return motivo.equals(categoria) || motivo.startsWith(categoria + " - ");
     }
 
-    private boolean conversaAutoEncerradaPelaConfia(Conversa conversa) {
-        String motivo = conversa == null ? null : conversa.getMotivoEncerramento();
-        return !isBlank(motivo) && motivo.trim().startsWith("RESOLVIDA_IA_AUTO");
-    }
-
-    private boolean conversaConfiaEncaminhadaHumano(Conversa conversa) {
-        if (conversa == null || conversaResolvidaPelaConfia(conversa)) {
-            return false;
-        }
-        if (conversa.getAtendenteResponsavelCodgUsuario() != null) {
-            return true;
-        }
-        return conversa.getStatus() == StatusConversa.AGUARDANDO_ATENDENTE
+    private boolean conversaConfiaEncaminhadaHumano(Conversa conversa, Set<Long> idsEncaminhadas) {
+        return idsEncaminhadas.contains(conversa.getId())
+                || conversa.getAtendenteResponsavelCodgUsuario() != null
+                || conversa.getStatus() == StatusConversa.AGUARDANDO_ATENDENTE
                 || conversa.getStatus() == StatusConversa.EM_ATENDIMENTO
-                || conversa.getStatus() == StatusConversa.TRANSFERIDA
-                || conversa.getStatus() == StatusConversa.RESOLVIDA
-                || conversa.getStatus() == StatusConversa.ENCERRADA
-                || conversa.getStatus() == StatusConversa.CANCELADA;
+                || conversa.getStatus() == StatusConversa.TRANSFERIDA;
     }
 
     private boolean conversaConfiaEmAndamento(Conversa conversa) {
@@ -2231,23 +2222,25 @@ public class ChatConfiancaService {
         }
     }
 
-    private List<DashboardGrupoResumo> montarMotivosEncaminhamentoConfia(Set<Long> idsConfia) {
-        if (idsConfia == null || idsConfia.isEmpty()) {
-            return new ArrayList<>();
-        }
+    private List<ConversaEvento> listarEventosEncaminhamentoConfia(Set<Long> idsConfia) {
         List<ConversaEvento> eventos = manager.getList(
                 "chat-confianca/persistencia/conversa-eventos",
                 new ParameterizedTypeReference<List<ConversaEvento>>() {
                 }
         );
-        if (eventos == null || eventos.isEmpty()) {
-            return new ArrayList<>();
+        if (eventos == null) {
+            return List.of();
         }
-        Map<String, Long> motivos = new LinkedHashMap<>();
-        eventos.stream()
+        return eventos.stream()
                 .filter(Objects::nonNull)
                 .filter(item -> idsConfia.contains(item.getConversaId()))
                 .filter(item -> "ATENDIMENTO_HUMANO_SOLICITADO".equalsIgnoreCase(item.getTipoEvento()))
+                .collect(Collectors.toList());
+    }
+
+    private List<DashboardGrupoResumo> montarMotivosEncaminhamentoConfia(List<ConversaEvento> encaminhamentos) {
+        Map<String, Long> motivos = new LinkedHashMap<>();
+        encaminhamentos.stream()
                 .map(this::motivoEncaminhamentoConfia)
                 .forEach(motivo -> motivos.merge(motivo, 1L, Long::sum));
 

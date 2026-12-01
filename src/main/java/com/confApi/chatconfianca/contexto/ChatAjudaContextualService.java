@@ -90,7 +90,9 @@ public class ChatAjudaContextualService {
                 ||!Objects.equals(pagina.getReservas().get(0).getReservaId(),filtro.getReservaId()))
             throw new IllegalStateException("Identidade de reserva divergente.");
         var item=pagina.getReservas().get(0);var real=referencia("RESERVA_AEREA",Integer.toString(item.getReservaId()));
-        String texto="Estes são os dados cadastrados da reserva selecionada:\n\n"+ChatReservaConsultaTexto.renderizar(pagina,"DETALHES")
+        String foco = ChatContextoClienteContrato.suportaCopiloto(req.getContextoCliente())
+                ? ChatContextoContinuidade.focoPedidoCurtoReserva(normalizar(req.getMensagem())) : null;
+        String texto="Estes são os dados cadastrados da reserva selecionada:\n\n"+ChatReservaConsultaTexto.renderizar(pagina,foco == null ? "DETALHES" : foco)
                 +"\n\nPosso ajudar a entender os dados e abrir a reserva. Regras, disponibilidade e valores atuais precisam da consulta específica. "
                 +"Não confirmei aptidão para emitir, nem efetuei emissão, alteração ou cobrança.";
         List<ChatActionDTO> actions=new ArrayList<>();
@@ -160,15 +162,13 @@ public class ChatAjudaContextualService {
                 ||t.matches("(?:(?:me )?(?:mande|envie|baixe|baixar|mostre) (?:o |a )?)?(?:pdf|boleto|csv|documento|arquivo)(?: da fatura)?[?.! ]*");
         boolean ajuda=t.matches(".*\\b(?:explique|explicar|ajud[ae]|ajudar|resum[ao]|resumir|detalhes|dados|significa|falta|companhia|cia|localizador|passageiros|trechos|bagagem|vencimento|valor|situacao|opcoes|acoes|passos)\\b.*")
                 ||t.matches(".*\\bo que (?:posso|podemos) fazer com (?:esta|essa) reserva[?.! ]*");
-        if(ref==null&&relativa)ref=ChatAjudaContextualHistorico.recuperar(historico,req.getConversaId(),
-                sessao==null||sessao.getAgencia()==null?null:sessao.getAgencia().getCodgAgencia(),req.getCodgUsuario(),mapper);
-        if(ref==null&&relativa&&ChatContextoClienteContrato.suportaCopiloto(cliente)
-                &&ultimaRespostaEConsulta(historico)&&req.getConversaId()!=null&&req.getCodgUsuario()!=null&&req.getCodgUsuario()>0
-                &&sessao!=null&&sessao.getAgencia()!=null&&sessao.getAgencia().getCodgAgencia()!=null) {
-            var anterior=com.confApi.chatconfianca.reservas.ChatReservaConsultaContexto.recuperar(historico,req.getConversaId(),
-                    sessao.getAgencia().getCodgAgencia().longValue(),req.getCodgUsuario().longValue(),mapper);
-            if(anterior!=null&&anterior.getSelecionadaId()!=null)
-                ref=referencia("RESERVA_AEREA",Integer.toString(anterior.getSelecionadaId()));
+        boolean copilotoAtivo = ChatContextoClienteContrato.suportaCopiloto(cliente);
+        boolean pedidoCurtoReserva = copilotoAtivo && ChatContextoContinuidade.focoPedidoCurtoReserva(t) != null;
+        if (ref == null && (relativa || pedidoCurtoReserva)) {
+            Integer agencia = sessao == null || sessao.getAgencia() == null ? null : sessao.getAgencia().getCodgAgencia();
+            ref = copilotoAtivo
+                    ? ChatAjudaContextualHistorico.recuperarComConsultaReserva(historico,req.getConversaId(),agencia,req.getCodgUsuario(),mapper)
+                    : ChatAjudaContextualHistorico.recuperar(historico,req.getConversaId(),agencia,req.getCodgUsuario(),mapper);
         }
         if(ref==null) {
             if(cliente!=null&&"FATURAS".equals(cliente.getTela())&&ajuda&&t.matches(".*\\b(?:tela|faturas|financeiro|aqui)\\b.*"))return new Escolha(null);
@@ -176,7 +176,7 @@ public class ChatAjudaContextualService {
         }
         if("RESERVA_AEREA".equals(ref.getTipo())) {
             if(t.matches(".*\\b(?:regras?|multas?|penalidades?|reembols\\w*|remarc\\w*|emissao|emitir|emita|cancel\\w*|pagar|pague|simul\\w*)\\b.*"))return null;
-            if(financeira||!ajuda||!relativa||t.matches(".*\\b(?:hotel|hoteis|carro|seguro|pacote|pesquisar|pesquise|buscar|busque)\\b.*")
+            if(financeira||(!pedidoCurtoReserva&&(!ajuda||!relativa))||t.matches(".*\\b(?:hotel|hoteis|carro|seguro|pacote|pesquisar|pesquise|buscar|busque)\\b.*")
                     ||LocalizadorAereo.extrair(req.getMensagem())!=null)return null;
             return new Escolha(ref);
         }
@@ -189,19 +189,6 @@ public class ChatAjudaContextualService {
         if(!ChatContextoClienteContrato.suporta(req.getContextoCliente(),"ABRIR_FATURA"))return List.of();
         return List.of(new ChatActionDTO("abrir_fatura","Abrir Central de Faturas","Acessar o Financeiro no sistema.",null,null,false,false,false,
                 "Abra a Central de Faturas",destino("FATURAS",null,null)));
-    }
-    private boolean ultimaRespostaEConsulta(List<Mensagem> historico) {
-        if(historico==null)return false;
-        for(int i=historico.size()-1;i>=0;i--) {
-            Mensagem m=historico.get(i);if(m==null)continue;
-            if(m.getRemetenteTipo()==com.confApi.chatconfianca.dto.enums.RemetenteTipo.BOT) {
-                try {return m.getConteudoJson()!=null&&m.getConteudoJson().length()<=1_000_000
-                        &&mapper.readTree(m.getConteudoJson()).has("consultaReservas");}
-                catch(Exception ex){return false;}
-            }
-            if(m.getRemetenteTipo()!=com.confApi.chatconfianca.dto.enums.RemetenteTipo.USUARIO)return false;
-        }
-        return false;
     }
     private ChatResponseDTO resposta(PerguntarConfiaRequest req,SessaoChatResponse sessao,Long conversa,ChatRecursoReferenciaDTO recurso,
             String resultado,String texto,List<ChatActionDTO> acoes) {
