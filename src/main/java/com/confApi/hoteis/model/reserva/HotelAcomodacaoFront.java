@@ -1,5 +1,7 @@
 package com.confApi.hoteis.model.reserva;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.confApi.db.confManager.hotel.model.HotelAcomodacao;
 import com.confApi.hub.hotel.dto.Hospedes;
 import com.confApi.hub.hotel.dto.HotelPoliticaCancelamento;
@@ -41,6 +43,9 @@ public class HotelAcomodacaoFront {    private String codgPlanoTarifa;
     private List<HotelPoliticaCancelamento> politicaCancelamento = new ArrayList<>();
 
     private String sistema;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @ToString.Exclude
+    private JsonNode hotelDO;
 
     public HotelAcomodacaoFront(HotelAcomodacao hotelAcomodacao) {
         this.codgPlanoTarifa = hotelAcomodacao.getCodgPlanoTarifa();
@@ -72,5 +77,6 @@ public class HotelAcomodacaoFront {    private String codgPlanoTarifa;
         }
         this.politicaCancelamento = hotelAcomodacao.getPoliticaCancelamento();
         this.sistema = hotelAcomodacao.getSistema();
+        this.hotelDO = hotelAcomodacao.getHotelDO();
     }
 }

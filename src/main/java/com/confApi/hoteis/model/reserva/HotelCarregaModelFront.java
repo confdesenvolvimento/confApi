@@ -9,6 +9,7 @@ import lombok.*;
 @EqualsAndHashCode
 public class HotelCarregaModelFront {
     private String identificador;
+    private boolean somenteConsulta;
 
     public HotelCarregaModelFront(String identificador) {
         this.identificador = identificador;

@@ -35,7 +35,8 @@ public class MobileUpstream {
     }
     protected JsonNode requestWithHeaders(String url,String method,JsonNode body,String authorization,Map<String,String> headers) {
         try {
-            var builder=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(3)).header("Accept","application/json").header("Content-Type","application/json");
+            var target=URI.create(url);
+            var builder=HttpRequest.newBuilder(target).timeout(Duration.ofMinutes(3)).header("Accept","application/json").header("Content-Type","application/json");
             if(authorization!=null)builder.header("Authorization","Bearer "+authorization);
             headers.forEach(builder::header);
             builder.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body.toString()));
@@ -44,6 +45,10 @@ public class MobileUpstream {
             if(bytes.length>2_000_000)throw new MobileFailure(502,"RESPOSTA_INVALIDA",response.statusCode());
             // These credentials belong to the gateway, never to the mobile session.
             if(response.statusCode()==401)throw integrationAuthenticationFailure(authorization);
+            if (response.statusCode() == 403 && "POST".equals(method)
+                    && target.getPath().matches(".*/wooba/turUsuarios/[^/]+") && inactiveUserResponse(bytes)) {
+                throw new MobileFailure(403, "USUARIO_INATIVO", 403);
+            }
             if(response.statusCode()<200||response.statusCode()>=300)throw new MobileFailure(502,"INTEGRACAO_INDISPONIVEL",response.statusCode());
             if(bytes.length==0)return JSON.createObjectNode();
             try{return JSON.readTree(bytes);}catch(com.fasterxml.jackson.core.JsonProcessingException notJson){return TextNode.valueOf(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));}
@@ -58,6 +63,15 @@ public class MobileUpstream {
             throw communicationFailure(MobileFailure.CommunicationFailure.CONEXAO);
         } catch (Exception failure) {
             throw communicationFailure(MobileFailure.CommunicationFailure.ERRO_INTERNO);
+        }
+    }
+
+    private static boolean inactiveUserResponse(byte[] body) {
+        try {
+            JsonNode error = JSON.readTree(body);
+            return error != null && "USUARIO_INATIVO".equals(error.path("code").asText());
+        } catch (IOException invalidBody) {
+            return false;
         }
     }
 

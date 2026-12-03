@@ -184,6 +184,7 @@ public final class HotelReservaMapper {
         hub.setCodgHotel(front.getCodgHotel());
         hub.setCodgCidade(front.getCodgCidade());
         hub.setSearchToken(front.getSearchToken());
+        hub.setHotelDO(front.getHotelDO());
 
         // 2) Acomodações
         List<HotelAcomodacaoFront> acomodacoesFront =
@@ -199,6 +200,7 @@ public final class HotelReservaMapper {
             aHub.setCodgRoom(aFront.getCodgRoom());
             aHub.setSiglaTipoQuarto(aFront.getSiglaTipoQuarto());
             aHub.setSistema(aFront.getSistema());
+            aHub.setHotelDO(aFront.getHotelDO());
 
             // Tarifa
             if (aFront.getTarifaHotel() != null) {

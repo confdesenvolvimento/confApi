@@ -8,11 +8,18 @@ import org.springframework.boot.test.context.ConfigDataApplicationContextInitial
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.core.env.StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+import static org.springframework.core.env.StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME;
 
 class OpenAIConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(OpenAIClient.class, RealtimeController.class,
-                    SpeechToTextService.class, TextToSpeechService.class);
+                    SpeechToTextService.class, TextToSpeechService.class)
+            .withInitializer(context -> {
+                var propertySources = context.getEnvironment().getPropertySources();
+                propertySources.remove(SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+                propertySources.remove(SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+            });
 
     @Test
     void inicializaComponentesComUmaUnicaConfiguracaoOpenAI() {
@@ -27,22 +34,20 @@ class OpenAIConfigurationTest {
     }
 
     @Test
-    void carregaCredenciaisDoAmbienteEPermiteSobrescreverConfiguracao() {
-        runner.withInitializer(new ConfigDataApplicationContextInitializer())
-                .withPropertyValues(
-                        "spring.config.location=classpath:/application.properties",
-                        "spring.profiles.active=local",
-                        "OPENAI_API_KEY=test-api-key",
-                        "OPENAI_ORGANIZATION=test-organization",
-                        "OPENAI_PROJECT=test-project",
+    void carregaCredenciaisDoArquivoEPermiteSobrescreverConfiguracao() {
+        runner.withPropertyValues(
+                        "spring.config.location=classpath:/openai-test.properties",
                         "confianca.openai.base-url=https://provider.invalid",
                         "confianca.openai.chat-model=test-model",
                         "confianca.openai.chat-reasoning-effort=medium",
                         "confianca.openai.chat-max-output-tokens=4096")
+                .withInitializer(new ConfigDataApplicationContextInitializer())
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     OpenAIProperties properties = context.getBean(OpenAIProperties.class);
-                    assertThat(properties.getApiKey()).isEqualTo("test-api-key");
+                    assertThat("test-api-key".equals(properties.getApiKey()))
+                            .as("A chave da OpenAI deve vir do arquivo de teste")
+                            .isTrue();
                     assertThat(properties.getOrganization()).isEqualTo("test-organization");
                     assertThat(properties.getProject()).isEqualTo("test-project");
                     assertThat(properties.getBaseUrl()).isEqualTo("https://provider.invalid");

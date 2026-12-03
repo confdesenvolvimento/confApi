@@ -1,5 +1,8 @@
 package com.confApi.hoteis;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
 import com.confApi.db.confManager.hotel.model.ReservaHotelModel;
@@ -20,10 +23,15 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import java.util.Map;
 
 @Component
 public class HotelServiceV2 {
     static final int CODIGO_SISTEMA_OMNIBEES = 3;
+    static final String PAGAMENTO_HOTELDO_INDISPONIVEL =
+            "A forma de pagamento não está habilitada para a cotação HotelDO.";
+    private static final ObjectMapper ERROS_HUB = new ObjectMapper();
     private final RestTemplate restTemplate;
     @Autowired private ConfAppService confAppService;
     @Autowired private UsuarioApi usuarioApi;
@@ -40,7 +48,20 @@ public class HotelServiceV2 {
         } catch (HttpStatusCodeException ex) {
             ReservaOmnibeesFalha falha = ReservaOmnibeesFalha.interpretar(request, ex);
             if (falha != null) throw falha;
+            if (request.getHotelDO() != null && pagamentoHotelDOIndisponivel(ex)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, PAGAMENTO_HOTELDO_INDISPONIVEL);
+            }
             throw ex;
+        }
+    }
+
+    private static boolean pagamentoHotelDOIndisponivel(HttpStatusCodeException erro) {
+        if (erro.getRawStatusCode() != HttpStatus.CONFLICT.value()) return false;
+        try {
+            JsonNode json = ERROS_HUB.readTree(erro.getResponseBodyAsString());
+            return json != null && PAGAMENTO_HOTELDO_INDISPONIVEL.equals(json.path("message").asText());
+        } catch (JsonProcessingException ex) {
+            return false;
         }
     }
 
@@ -68,7 +89,8 @@ public class HotelServiceV2 {
         referencia.setCodgReservaHotelDB(criada.getCodgReservaHotel().longValue());
         referencia.setLocalizador(criada.getLocalizador());
         ReservaHotel confirmada = consultarReservaDB(referencia);
-        Integer statusEsperado = omnibees ? pedido.getStatus() : criada.getStatus();
+        boolean hotelDO = pedido.getCodgSistema() != null && "HotelDO".equalsIgnoreCase(pedido.getCodgSistema().getNomeSistema());
+        Integer statusEsperado = omnibees || hotelDO ? pedido.getStatus() : criada.getStatus();
         if (!java.util.Objects.equals(statusEsperado, confirmada.getStatus())
                 || pedido.getCodgReservaPacote() != null && (confirmada.getCodgReservaPacote() == null
                 || !java.util.Objects.equals(pedido.getCodgReservaPacote().getCodgPacote(), confirmada.getCodgReservaPacote().getCodgPacote()))) {
@@ -82,6 +104,12 @@ public class HotelServiceV2 {
 
     public HotelReserva carregarReserva(HotelCarregaModelFront req) {
         return hotelClient.carregarReserva(req);
+    }
+
+    HotelReserva consultarReservaHotelDO(String identificador) {
+        return restTemplate.exchange(url(UrlConfig.URL_CONFIANCA_HUB, "api/hotel/carregarReserva"),
+                HttpMethod.POST, new HttpEntity<>(Map.of("identificador", identificador, "sistema", "HotelDO"), headers()),
+                HotelReserva.class).getBody();
     }
 
     public Boolean cancelarReserva(CancelarReservaRequestHotelFront req) {

@@ -50,5 +50,6 @@ class ChatServiceCheckinDeterministicoTest {
         ChatService chat = new ChatService(null, null, null, null, null, null, null, null, null, null, null, null);
         assertEquals("checkin", chat.identificarKeywordOperacionalDeterministica("Quais são meus próximos check-ins?"));
         assertEquals("checkin", chat.identificarKeywordOperacionalDeterministica("Meus próximos embarques"));
+        assertNotEquals("checkin", chat.identificarKeywordOperacionalDeterministica("Qual o check-in do hotel?"));
     }
 }

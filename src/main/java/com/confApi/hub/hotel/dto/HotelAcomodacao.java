@@ -1,5 +1,7 @@
 package com.confApi.hub.hotel.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.*;
 
 
@@ -38,6 +40,8 @@ public class HotelAcomodacao {
 
     private String sistema;
     private String status;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode hotelDO;
 
     @Override
     public String toString() {

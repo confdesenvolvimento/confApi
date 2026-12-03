@@ -1,5 +1,6 @@
 package com.confApi.hub.hotel.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.*;
 
 import java.util.ArrayList;
@@ -18,6 +19,8 @@ public class HotelPesquisaModel {
     private Integer quantidadeNoites;
     private Integer quantidadeQuartos = 1;
     private String codgCidade;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String codgCidadeHotelDO;
     private String nomeCidade;
     private String codgEstado;
     private String nomeEstado;

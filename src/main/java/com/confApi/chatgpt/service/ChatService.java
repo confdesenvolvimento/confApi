@@ -925,6 +925,9 @@ public class ChatService {
         if (assuntoReservaAerea && assuntoRegra) {
             return "reserva_aerea_regras";
         }
+        if (ChatCheckinResumo.pedidoCheckins(input)) {
+            return "checkin";
+        }
         boolean assuntoListagemReserva = contemAlgum(normalizado,
                 "reserva", "reservas", "venda", "vendas", "passagem", "passagens", "aereo", "aereas", "voo", "voos", "localizador");
         boolean referenciaRecencia = contemAlgum(normalizado,
@@ -2357,8 +2360,9 @@ public class ChatService {
             try {
                 // Preserve the backend's calendar window: today through today + 3, inclusive.
                 // The ERP identity comes only from the authenticated session, never from a locator/model.
-                CheckinRQ consulta = new CheckinRQ(req.idErp(), 2);
-                payload = new ChatCheckinResumo().montar(checkinService.findCheckin72HorasEstrito(consulta), consulta);
+                ChatCheckinResumo resumo = new ChatCheckinResumo();
+                CheckinRQ consulta = resumo.consultaProximos(req.idErp());
+                payload = resumo.montar(checkinService.findCheckin72HorasEstrito(consulta), consulta);
             } catch (Exception ex) {
                 payload = Map.of("statusConsulta", "ERRO_INTEGRACAO", "reservaCheckInIA", List.of(),
                         "textoResposta", "Não foi possível consultar os próximos embarques agora. Tente novamente ou solicite atendimento humano.");

@@ -17,15 +17,18 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.security.Principal;
 
 @RestController
 @RequestMapping("/v2/hoteis")
 public class HotelControllerV2 {
 
     private final HotelClientV2 service;
+    private final HotelDOReservaService hotelDO;
 
-    public HotelControllerV2(HotelClientV2 service) {
+    public HotelControllerV2(HotelClientV2 service, HotelDOReservaService hotelDO) {
         this.service = service;
+        this.hotelDO = hotelDO;
     }
 
     @PostMapping("/pesquisar")
@@ -34,8 +37,23 @@ public class HotelControllerV2 {
     }
 
     @PostMapping("/efetuarReserva")
-    public ReservaHotel efetuarReserva(@RequestBody HotelPreReserva req) {
+    public ReservaHotel efetuarReserva(@RequestBody HotelPreReserva req, Principal principal) {
+        if (req.getHotel() != null && "HotelDO".equalsIgnoreCase(req.getHotel().getNomeSistema())) {
+            return hotelDO.reservar(req, principal);
+        }
         return service.efetuarReserva(req);
+    }
+
+    @PostMapping("/consultarConfirmacaoHotelDO")
+    public ReservaHotel consultarConfirmacaoHotelDO(@RequestBody ConsultaHotelDO req, Principal principal) {
+        return hotelDO.consultar(req.referencia(), principal);
+    }
+
+    public record ConsultaHotelDO(String referencia) {}
+
+    @ExceptionHandler(HotelDOReservaService.EmProcessamento.class)
+    ResponseEntity<HotelDOReservaService.Acompanhamento> acompanharHotelDO(HotelDOReservaService.EmProcessamento falha) {
+        return ResponseEntity.accepted().body(falha.acompanhamento());
     }
 
     @ExceptionHandler(ReservaOmnibeesFalha.class)

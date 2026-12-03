@@ -4,13 +4,16 @@ import com.confApi.confApp.ConfAppResp;
 import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 @Component
 public class CacheHotelCidadeAPI {
@@ -20,6 +23,11 @@ public class CacheHotelCidadeAPI {
 
     @Autowired
     private ConfAppService confAppService;
+
+    private final RestTemplate cidadeHotelDOHttp = new RestTemplateBuilder()
+            .setConnectTimeout(Duration.ofSeconds(3))
+            .setReadTimeout(Duration.ofSeconds(5))
+            .build();
 
     private static final String API_ACTION = "/cidadeHtl";
 
@@ -62,6 +70,19 @@ public class CacheHotelCidadeAPI {
             throw new RuntimeException("Erro ao buscar cidade por código", e);
         }
     }
+
+    public String buscarCodigoHotelDO(String codigoCidade, Integer idCidade, String bearerToken) {
+        var uri = UriComponentsBuilder.fromHttpUrl(UrlConfig.URL_CONFIANCA_CACHEHOTEL)
+                .pathSegment("cidadeHtl", "hoteldo")
+                .queryParam("codigoCidade", codigoCidade)
+                .queryParamIfPresent("idCidade", Optional.ofNullable(idCidade))
+                .build().encode().toUri();
+        CodigoCidadeHotelDO resposta = cidadeHotelDOHttp.exchange(uri, HttpMethod.GET,
+                new HttpEntity<>(defaultHeaders(bearerToken)), CodigoCidadeHotelDO.class).getBody();
+        return resposta == null ? null : resposta.codgHoteldo();
+    }
+
+    private record CodigoCidadeHotelDO(String codgHoteldo) {}
 
     public List<CacheHotelCidade> searchCidades(String query) {
         String termo = query == null ? "" : query.trim();

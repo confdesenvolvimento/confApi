@@ -1,5 +1,6 @@
 package com.confApi.hoteis;
 
+import com.confApi.cacheHotel.cidade.CacheHotelCidadeAPI;
 import com.confApi.confApp.ConfAppResp;
 import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -39,6 +41,10 @@ public class HotelClient {
 
     private final RestTemplate restTemplate;
     private final RestTemplate pesquisaHttp = criarPesquisaHttp();
+
+    @Autowired
+    private CacheHotelCidadeAPI cacheHotelCidadeAPI;
+
     private static RestTemplate criarPesquisaHttp() {
         var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5000); factory.setReadTimeout(175000);
@@ -69,6 +75,17 @@ public class HotelClient {
             HotelPesquisaModel hubRequest = HotelPesquisaMapper.toHub(req);
             System.out.println("URL: " + UrlConfig.URL_CONFIANCA_HUB + " - " + API_ACTION);
             ConfAppResp token = confAppService.token();
+            String codigoCidade = hubRequest.getCodgCidade();
+            if (codigoCidade != null && !codigoCidade.isBlank()
+                    && (fornecedor == null || "HotelDO".equalsIgnoreCase(fornecedor))) {
+                try {
+                    hubRequest.setCodgCidadeHotelDO(cacheHotelCidadeAPI.buscarCodigoHotelDO(
+                            codigoCidade, req.getCodgCidadeDb(), token.getToken()));
+                } catch (RestClientException e) {
+                    if (fornecedor != null) throw e;
+                    Logger.getLogger(HotelClient.class.getName()).warning("Cache de cidades indisponível para HotelDO.");
+                }
+            }
             UriComponentsBuilder uriBuilder = UriComponentsBuilder
                     .fromHttpUrl(UrlConfig.URL_CONFIANCA_HUB)
                     .path(API_ACTION + (fornecedor == null ? "/disponibilidade" : "/disponibilidade/rapida"));
@@ -158,6 +175,8 @@ public class HotelClient {
         if (req == null || req.getIdentificador() == null || req.getIdentificador().isBlank()) {
             throw new IllegalStateException("Identificador da reserva ausente.");
         }
+        boolean somenteConsultaHotelDO = req.isSomenteConsulta()
+                && req.getIdentificador().matches("(?i)HotelDO:[0-9]+");
         String fase = "AUTENTICACAO";
         try {
             ConfAppResp token = confAppService.token();
@@ -170,7 +189,7 @@ public class HotelClient {
             HttpHeaders headers = defaultHeaders(token.getToken());
             headers.setContentType(MediaType.APPLICATION_JSON);
 
-            HttpEntity<HotelCarregaModelFront> entity = new HttpEntity<>(req, headers);
+            var entity = new HttpEntity<>(java.util.Map.of("identificador", req.getIdentificador()), headers);
 
             fase = "CONSULTA_FORNECEDOR";
             ResponseEntity<HotelReserva> hubResponse = restTemplate.exchange(
@@ -218,7 +237,7 @@ public class HotelClient {
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Vínculo do pacote inválido.");
                 }
                 // A conciliação do pacote consulta o fornecedor. Sua operação própria controla a persistência.
-            } else {
+            } else if (!somenteConsultaHotelDO) {
                 fase = "SINCRONIZACAO_AVULSA";
                 sincronizarReservaAvulsa(persistida, status, headers);
             }

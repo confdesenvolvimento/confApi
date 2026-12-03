@@ -65,9 +65,13 @@ public class HotelClientV2 {
     }
 
     public ReservaHotel efetuarReserva(HotelPreReserva hotelPreReserva) {
-
-        ReservarRequestFront reqBanco = new ReservarRequestFront(hotelPreReserva);
+        ReservarRequestFront pedido = prepararReserva(hotelPreReserva);
         boolean omnibees = SISTEMA_OMNIBEES.equals(hotelPreReserva.getHotel().getCodigoSistema());
+        return gravarReservaConfirmada(reservarNoFornecedor(pedido, omnibees), hotelPreReserva, pedido, omnibees);
+    }
+
+    ReservarRequestFront prepararReserva(HotelPreReserva hotelPreReserva) {
+        ReservarRequestFront reqBanco = new ReservarRequestFront(hotelPreReserva);
         Map<String, Double> cotacoes = CambioHotel.validarReserva(reqBanco, cambioService);
         for (HotelAcomodacao acomodacao : hotelPreReserva.getAcomodacao()) {
             TarifaHotel tarifa = acomodacao.getTarifaHotel();
@@ -78,7 +82,11 @@ public class HotelClientV2 {
                         "A cotação da tarifa Omnibees REST mudou. Faça uma nova pesquisa.");
             }
         }
-        HotelReserva reserva = reservarNoFornecedor(reqBanco, omnibees);
+        return reqBanco;
+    }
+
+    ReservaHotel gravarReservaConfirmada(HotelReserva reserva, HotelPreReserva hotelPreReserva,
+            ReservarRequestFront reqBanco, boolean omnibees) {
         if (reserva == null || reserva.getReservasHotelRsList() == null || reserva.getReservasHotelRsList().size() != 1
                 || reserva.getReservasHotelRsList().get(0) == null
                 || reserva.getReservasHotelRsList().get(0).getIdentificador() == null

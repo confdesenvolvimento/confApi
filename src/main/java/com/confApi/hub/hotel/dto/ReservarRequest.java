@@ -1,8 +1,11 @@
 package com.confApi.hub.hotel.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 import java.util.Date;
 import java.util.List;
@@ -22,4 +25,7 @@ public class ReservarRequest {
     private List<HotelAcomodacao> acomodacoes;
 
     private String searchToken;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @ToString.Exclude
+    private JsonNode hotelDO;
 }

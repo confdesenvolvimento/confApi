@@ -6,7 +6,11 @@ import com.confApi.db.wooba.checkin.dto.TrechoCheckin;
 import java.net.URI;
 import java.text.Normalizer;
 import java.time.Clock;
+import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
@@ -16,15 +20,20 @@ import java.util.*;
 final class ChatCheckinResumo {
     private static final DateTimeFormatter DATA = DateTimeFormatter.ofPattern("dd/MM/uuuu")
             .withResolverStyle(ResolverStyle.STRICT);
-    private final ZoneId zona;
+    private static final DateTimeFormatter HORA = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
+    private static final Set<String> STATUS_ENCERRADOS = Set.of(
+            "CANCELADO", "CANCELADA", "CANCELLED", "CANCELED", "EMBARCADO", "EMBARCADA",
+            "DECOLADO", "DECOLADA", "CONCLUIDO", "CONCLUIDA", "REALIZADO", "REALIZADA");
+    private final ZoneId zonaDados;
     private final Clock relogio;
 
-    ChatCheckinResumo() { this(Clock.systemDefaultZone()); }
+    // Keep the query window and the departure cutoff stable during the Manager request.
+    ChatCheckinResumo() { this(Clock.fixed(Instant.now(), ZoneId.systemDefault())); }
     ChatCheckinResumo(ZoneId zona) { this(Clock.system(zona), zona); }
     ChatCheckinResumo(Clock relogio) { this(relogio, relogio.getZone()); }
-    ChatCheckinResumo(Clock relogio, ZoneId zona) {
+    ChatCheckinResumo(Clock relogio, ZoneId zonaDados) {
         this.relogio = Objects.requireNonNull(relogio);
-        this.zona = Objects.requireNonNull(zona);
+        this.zonaDados = Objects.requireNonNull(zonaDados);
     }
 
     CheckinRQ consultaProximos(String idErp) {
@@ -39,15 +48,20 @@ final class ChatCheckinResumo {
         if (mensagem == null || mensagem.isBlank()) return false;
         String normalizada = Normalizer.normalize(mensagem, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
-        if (normalizada.matches("(?s).*\\b(?:onde|como)\\b.*")) return false;
-        return normalizada.matches("(?s).*\\b(?:check[\\s-]*ins?|proximos\\s+embarques|voos\\s+de\\s+hoje)\\b.*");
+        if (normalizada.matches("(?s).*\\b(?:onde|como|hotel|hoteis|hospedagem|hospedagens)\\b.*")) return false;
+        return normalizada.matches("(?s).*\\b(?:check[\\s-]*ins?|proximos\\s+embarques|embarques\\s+proximos|voos\\s+de\\s+hoje)\\b.*");
     }
 
     Map<String, Object> montar(List<Checkin72Horas> reservas, CheckinRQ consulta) {
         LocalDate inicio = LocalDate.parse(consulta.getDataForm(), DATA);
         LocalDate fim = LocalDate.parse(consulta.getDataTo(), DATA);
+        LocalDateTime agora = LocalDateTime.now(relogio);
+        LocalDate hoje = agora.toLocalDate();
+        if (fim.isBefore(inicio) || inicio.isBefore(hoje) || fim.isAfter(hoje.plusDays(3))) {
+            throw new IllegalArgumentException("Período de próximos embarques inválido.");
+        }
         List<Map<String, Object>> itens = new ArrayList<>();
-        int datasAusentes = 0;
+        boolean trechoComDataOuHoraInvalida = false;
         for (Checkin72Horas reserva : reservas == null ? Collections.<Checkin72Horas>emptyList() : reservas) {
             if (reserva == null || !Objects.equals(2, reserva.getStatusReserva())) continue;
             List<TrechoCheckin> originais = new ArrayList<>();
@@ -56,23 +70,28 @@ final class ChatCheckinResumo {
             adicionar(originais, reserva.getTrechosMultiplaConexao());
             Map<String, Map<String, Object>> trechos = new LinkedHashMap<>();
             for (TrechoCheckin trecho : originais) {
-                if (trecho == null) continue;
+                if (trecho == null || encerrado(trecho.getStatusEmbarque())) continue;
                 LocalDate data = data(trecho.getData());
-                if (data == null) { datasAusentes++; continue; }
-                if (data.isBefore(inicio) || data.isAfter(fim)) continue;
+                LocalTime hora = hora(trecho.getHora());
+                if (data == null || hora == null) {
+                    trechoComDataOuHoraInvalida = true;
+                    continue;
+                }
+                if (data.isBefore(inicio) || data.isAfter(fim) || data.atTime(hora).isBefore(agora)) continue;
+                String horaFormatada = HORA.format(hora);
                 Map<String, Object> voo = new LinkedHashMap<>();
                 voo.put("data", DATA.format(data));
-                voo.put("hora", texto(trecho.getHora()));
+                voo.put("hora", horaFormatada);
                 voo.put("de", texto(trecho.getDe()));
                 voo.put("para", texto(trecho.getPara()));
                 voo.put("companhia", texto(trecho.getCompanhia()));
                 voo.put("voo", texto(trecho.getVoo()));
-                String chave = String.join("|", data.toString(), texto(trecho.getHora()),
-                        texto(trecho.getDe()), texto(trecho.getPara()), texto(trecho.getCompanhia()), texto(trecho.getVoo()));
+                String chave = String.join("|", data.toString(), horaFormatada, (String) voo.get("de"),
+                        (String) voo.get("para"), (String) voo.get("companhia"), (String) voo.get("voo"));
                 trechos.putIfAbsent(chave, voo);
             }
             // The reservation's date is not a substitute for missing segment dates.
-            if (originais.isEmpty()) datasAusentes++;
+            if (originais.isEmpty()) trechoComDataOuHoraInvalida = true;
             if (trechos.isEmpty()) continue;
             List<Map<String, Object>> ordenados = new ArrayList<>(trechos.values());
             ordenados.sort(Comparator.comparing((Map<String, Object> voo) -> LocalDate.parse((String) voo.get("data"), DATA))
@@ -93,12 +112,13 @@ final class ChatCheckinResumo {
         resposta.put("statusConsulta", itens.isEmpty() ? "SEM_RESULTADO" : "DADOS_CONSULTADOS");
         resposta.put("dataInicio", DATA.format(inicio));
         resposta.put("dataFim", DATA.format(fim));
+        resposta.put("fusoReferencia", relogio.getZone().getId());
         resposta.put("reservaCheckInIA", itens);
-        resposta.put("textoResposta", render(itens, inicio, fim, datasAusentes));
+        resposta.put("textoResposta", render(itens, inicio, fim, trechoComDataOuHoraInvalida));
         return resposta;
     }
 
-    private String render(List<Map<String, Object>> itens, LocalDate inicio, LocalDate fim, int datasAusentes) {
+    private String render(List<Map<String, Object>> itens, LocalDate inicio, LocalDate fim, boolean trechoComDataOuHoraInvalida) {
         String periodo = DATA.format(inicio) + " a " + DATA.format(fim) + " (inclusive)";
         StringBuilder out = new StringBuilder(itens.isEmpty()
                 ? "Não há reservas emitidas com embarques entre " + periodo + " retornadas para a agência deste atendimento."
@@ -108,8 +128,7 @@ final class ChatCheckinResumo {
             if (!((String) item.get("passageiro")).isBlank()) out.append(" — Passageiro: ").append(item.get("passageiro"));
             @SuppressWarnings("unchecked") List<Map<String, Object>> trechos = (List<Map<String, Object>>) item.get("trechosMultiplaConexao");
             for (Map<String, Object> voo : trechos) {
-                out.append("\n- ").append(voo.get("data"));
-                if (!((String) voo.get("hora")).isBlank()) out.append(" às ").append(voo.get("hora"));
+                out.append("\n- ").append(voo.get("data")).append(" às ").append(voo.get("hora"));
                 out.append(" — ").append(ou((String) voo.get("de"), "origem não informada"))
                         .append(" → ").append(ou((String) voo.get("para"), "destino não informado"));
                 if (!((String) voo.get("companhia")).isBlank()) out.append(" — ").append(voo.get("companhia"));
@@ -117,13 +136,43 @@ final class ChatCheckinResumo {
             }
             if (!((String) item.get("linkCheckin")).isBlank()) out.append("\nCheck-in: ").append(item.get("linkCheckin"));
         }
-        if (datasAusentes > 0) out.append("\n\nAlguns registros vieram sem data de trecho válida e não foram incluídos. Confirme-os na reserva ou com o atendimento.");
+        if (trechoComDataOuHoraInvalida) {
+            out.append("\n\nAlguns registros vieram sem data ou horário de trecho válido e não foram incluídos. Confirme-os na reserva ou com o atendimento.");
+        }
         if (!itens.isEmpty()) out.append("\n\nDatas e horários conforme o cadastro dos voos. A abertura do check-in depende da companhia; nenhum check-in foi realizado por esta consulta.");
         return out.toString();
     }
 
     private LocalDate data(Date value) {
-        return value == null ? null : java.time.Instant.ofEpochMilli(value.getTime()).atZone(zona).toLocalDate();
+        if (value == null) return null;
+        LocalDate data = Instant.ofEpochMilli(value.getTime()).atZone(zonaDados).toLocalDate();
+        return data.getYear() < 1900 || data.getYear() > 9999 ? null : data;
+    }
+
+    private static LocalTime hora(String value) {
+        if (value == null) return null;
+        String horario = value.trim();
+        try {
+            if (horario.matches("\\d{3,4}")) {
+                int compacto = Integer.parseInt(horario);
+                return LocalTime.of(compacto / 100, compacto % 100);
+            }
+            if (horario.matches("\\d{1,2}:\\d{2}(:\\d{2})?")) {
+                String[] partes = horario.split(":");
+                return LocalTime.of(Integer.parseInt(partes[0]), Integer.parseInt(partes[1]),
+                        partes.length == 3 ? Integer.parseInt(partes[2]) : 0);
+            }
+        } catch (DateTimeException ex) {
+            return null;
+        }
+        return null;
+    }
+
+    private static boolean encerrado(String value) {
+        if (value == null) return false;
+        String status = Normalizer.normalize(value, Normalizer.Form.NFD).replaceAll("\\p{M}+", "")
+                .trim().toUpperCase(Locale.ROOT);
+        return STATUS_ENCERRADOS.contains(status);
     }
     private static void adicionar(List<TrechoCheckin> target, List<TrechoCheckin> source) { if (source != null) target.addAll(source); }
     private static String texto(String value) {

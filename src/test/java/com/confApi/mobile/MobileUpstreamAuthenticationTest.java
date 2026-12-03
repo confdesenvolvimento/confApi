@@ -105,6 +105,34 @@ class MobileUpstreamAuthenticationTest {
         var response=upstream.forward("manager","fixture-operation",null,"GET",new byte[0],null);
         try(var body=response.body()){assertEquals(403,response.status());}
     }
+    @Test void preservesAnExplicitInactiveAccountErrorDuringIdentification() {
+        operationStatus = 403;
+        operationBody = "{\"code\":\"USUARIO_INATIVO\",\"message\":\"fixture internal detail\"}";
+        var sessions = new MobileSessions(upstream);
+
+        var failure = assertThrows(MobileFailure.class, () ->
+                sessions.start("fixture", null, "00000000-0000-4000-8000-000000000001", "127.0.0.1"));
+
+        assertEquals(403, failure.status);
+        assertEquals("USUARIO_INATIVO", failure.code);
+        assertEquals(MobileFailure.Integration.MANAGER, failure.integration);
+    }
+
+    @Test void ordinaryIntegrationDenialsKeepTheirGatewayError() {
+        operationStatus = 403;
+        operationBody = "<html>Forbidden</html>";
+        var identificationFailure = assertThrows(MobileFailure.class,
+                () -> upstream.call("manager", "wooba/turUsuarios/fixture", "POST", null));
+        assertEquals(502, identificationFailure.status);
+        assertEquals("INTEGRACAO_INDISPONIVEL", identificationFailure.code);
+
+        operationBody = "{\"code\":\"USUARIO_INATIVO\"}";
+        var otherRouteFailure = assertThrows(MobileFailure.class,
+                () -> upstream.call("manager", "usuario/auth", "POST", null));
+        assertEquals(502, otherRouteFailure.status);
+        assertEquals("INTEGRACAO_INDISPONIVEL", otherRouteFailure.code);
+    }
+
     @Test void incorrectUserCredentialsStillCannotCreateSession() {
         operationBody="{\"mensagemDeErro\":{\"idMensagem\":404}}";
         var sessions=new MobileSessions(upstream);

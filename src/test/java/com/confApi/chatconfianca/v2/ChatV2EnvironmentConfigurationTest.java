@@ -4,7 +4,7 @@ import com.confApi.chatconfianca.configuracao.ti.ChatIaTiProperties;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -34,21 +34,15 @@ class ChatV2EnvironmentConfigurationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"local,false", "dev,false", "prod,true"})
-    void configuracaoConsolidadaMantemLoggingRestritoAoPerfilProd(String perfil, boolean ativado) {
+    @ValueSource(strings = {"local", "dev", "prod"})
+    void perfisEmpacotadosUsamLoggingPadrao(String perfil) {
         new ApplicationContextRunner()
                 .withPropertyValues("spring.config.location=classpath:/application.properties",
                         "spring.profiles.active=" + perfil)
                 .withInitializer(new ConfigDataApplicationContextInitializer())
                 .run(context -> {
                     assertNull(context.getStartupFailure());
-                    String logging = context.getEnvironment().getProperty("logging.config");
-                    if (ativado) {
-                        assertEquals("classpath:logback-ia-shadow-local.xml", logging);
-                        assertTrue(context.getResource(logging).exists());
-                    } else {
-                        assertNull(logging);
-                    }
+                    assertNull(context.getEnvironment().getProperty("logging.config"));
                 });
     }
 

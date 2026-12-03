@@ -442,6 +442,9 @@ public class ChatV2Planner {
         if(p.capability()==ChatV2Capability.SAUDACAO||p.capability()==ChatV2Capability.HUMANO)return true;
         if(p.capability()==ChatV2Capability.CHECKIN && t.matches(
                 "(?:quais (?:sao )?|(?:liste|listar|mostre|consultar|quero consultar) )?(?:os |meus |proximos )*(?:check[ -]?ins?|embarques)[? ]*"))return true;
+        if (p.capability() == ChatV2Capability.LIMITES && t.matches(
+                "(?:qual (?:e )?(?:o )?|quais (?:sao )?(?:os )?)"
+                        + "(?:meus? limites?(?: de credito)?|limites? de credito)[? ]*")) return true;
         if(t.matches("(?:me mostre |quero consultar |consultar )?(?:meus? |minhas? )?(limites?|limite de credito|faturas?|boletos?|alertas?)[?!. ]*"))return true;
         if(t.matches("(?:liste |listar )?(?:minhas |as )?(?:ultimas reservas|reservas recentes)[?!. ]*"))return true;
         if(p.capability()==ChatV2Capability.BSP&&p.getParametros().containsKey("dataEmissao"))return true;

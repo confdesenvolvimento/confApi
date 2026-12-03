@@ -58,12 +58,15 @@ class ChatV2FlowTest {
     }
     JsonNode state()throws Exception{return mapper.readTree(conversation.getMetadadosJson()).path("confiaV2");}
     @Test void consultaFinanceiraPersistidaSemReclassificadorNemDepartamento()throws Exception {
+        props.setSemanticEnabled(true);
+        when(semantic.decidir(anyString(),any(),any())).thenThrow(new java.io.IOException("Planejador indisponível"));
         when(chat.actionApis(anyList(),any(),eq("limites"),eq(true))).thenAnswer(inv->{
             List<ChatMessageDTO> msgs=inv.getArgument(0);msgs.add(new ChatMessageDTO("system","Limite consultado."));
             ConversationRequestDTO req=inv.getArgument(1);assertEquals(321L,req.codgAgencia());assertEquals("ERP-321",req.idErp());return List.of("limites");
         });
         when(chat.chat(any(),anyList(),isNull())).thenReturn(new ChatResponseDTO(null,"Limite consultado.",List.of(),null,List.of(),List.of()));
-        var r=service.perguntar(request("meus limites"));
+        var r=service.perguntar(request("Qual o meu limite de crédito?"));
+        assertEquals("Limite consultado.",r.getResposta());
         assertEquals("financeiro.limites",r.getIntencao());assertNull(r.getDepartamentoSugerido());
         assertEquals("DADOS_CONSULTADOS",state().path("resultado").asText());
         assertEquals("decisor-v2.0",mapper.readTree(conversation.getMetadadosJson()).path("decisaoIa").path("versao").asText());

@@ -71,6 +71,19 @@ class HotelReservaSincronizacaoTest {
         assertNotNull(client.carregarReserva(request()));
     }
 
+    @Test void acompanhamentoHotelDORetornaCancelamentoSemAtualizarManager() {
+        fornecedor("Cancelled", "HotelDO:501");
+        server.expect(requestTo("https://manager.invalid/reservaHotel/localizador/HotelDO:501"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        {"codgReservaHotel":42,"localizador":"HotelDO:501","status":1,"codgReservaPacote":null}
+                        """, MediaType.APPLICATION_JSON));
+        var pedido = new HotelCarregaModelFront("HotelDO:501");
+        pedido.setSomenteConsulta(true);
+        var retorno = client.carregarReserva(pedido);
+        assertEquals("Cancelled", retorno.getReservasHotelRsList().get(0).getStatus());
+    }
+
     @ParameterizedTest @NullAndEmptySource
     @ValueSource(strings = {"Pending", "Mixed", "Cancellation Failed", "Unconfirmed"})
     void statusDesconhecidoNaoGravaZeroNemModificada(String status) {
@@ -194,6 +207,7 @@ class HotelReservaSincronizacaoTest {
     private void fornecedorJson(String body) {
         server.expect(requestTo("https://hub.invalid/api/hotel/carregarReserva"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.somenteConsulta").doesNotExist())
                 .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
     }
 

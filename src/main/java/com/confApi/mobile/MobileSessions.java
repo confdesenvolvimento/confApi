@@ -34,6 +34,7 @@ public class MobileSessions {
     static final class Session {
         final String login,device;volatile Instant until;
         final boolean primary;
+        FirstAccess firstAccess;
         volatile JsonNode profile; volatile boolean contact,revoked;String accessHash,refreshHash,otpHash,contactResetId="";
         Instant accessUntil,otpUntil=Instant.EPOCH,nextSend=Instant.EPOCH;int attempts;
         String id=UUID.randomUUID().toString(),publicJwk,thumbprint,nonce,userId,companyId;
@@ -42,6 +43,7 @@ public class MobileSessions {
         String retryRefreshHash,retryReceiptHash;Instant retryUntil=Instant.EPOCH;
         Session(String login,String device,JsonNode profile,boolean primary){this.login=login;this.device=device;this.profile=profile;this.primary=primary;until=Instant.now().plus(primary?TOTAL:PENDING);}
     }
+    private record FirstAccess(int userId, String phone, String portalToken) {}
     private record Window(int count,Instant until) {}
     private void cleanup(Instant now) {
         long current=now.toEpochMilli(),next=nextCleanup.get();
@@ -97,6 +99,9 @@ public class MobileSessions {
         var safe=(ObjectNode)MobileUpstream.sanitized(profile);safe.put("login",login);
         Session session=new Session(login,device,safe,primary);
         if(key!=null){session.publicJwk=key.publicJwk();session.thumbprint=key.thumbprint();session.nonce=randomToken();}
+        if (!primary && key != null && safe.path("senhaTemporaria").asInt() == 1) {
+            session.firstAccess = eligibleFirstAccess(session, safe);
+        }
         return issue(session);
     }
     private synchronized Map<String,Object> issue(Session session) {return issue(session,null);}
@@ -229,7 +234,7 @@ public class MobileSessions {
         return session;
     }
     private void persist(Session session,JsonNode registered) {
-        if(session.publicJwk==null||session.persisted||!registered.path("autorizado").asBoolean()||!session.device.equals(registered.path("codigoDispositivo").asText()))return;
+        if(!session.primary||session.publicJwk==null||session.persisted||!registered.path("autorizado").asBoolean()||!session.device.equals(registered.path("codigoDispositivo").asText()))return;
         synchronized(session.persistenceLock) {
             requireOpen(session);if(session.persisted)return;
             if(!registered.path("versaoDispositivo").isIntegralNumber())throw new MobileFailure(503,"MANAGER_PERSISTENCIA_NAO_ATUALIZADO");
@@ -241,13 +246,57 @@ public class MobileSessions {
             repository.create(snapshot(session),session.refreshHash,consumed);session.persisted=true;
         }
     }
-    JsonNode profile(Session session) {
-        if(session.primary)return session.profile.deepCopy();
+    private FirstAccess eligibleFirstAccess(Session session, JsonNode identification) {
+        if (identification == null || !identification.isObject() || identification.path("senhaTemporaria").asInt() != 1
+                || identification.path("mensagemDeErro").path("idMensagem").asInt(200) != 200) return null;
+        String phone = phoneNumber(identification.path("celular").asText(""));
+        String portalToken = identification.path("tokenIdentificacao").asText("");
+        if (phone.isEmpty() || portalToken.isBlank()) return null;
+
+        JsonNode account = upstream.call("manager", "usuario/findByLogin/" + session.login, "GET", null);
+        if (account == null || account.path("status").asInt() != 1 || account.path("codgUsuario").asInt() <= 0
+                || !session.login.equalsIgnoreCase(account.path("loginUsuario").asText())
+                || !phone.equals(phoneNumber(account.path("celular").asText("")))) return null;
+
+        // O fornecedor define se a senha foi criada. O Manager decide a vinculação do aparelho após o SMS.
+        return new FirstAccess(account.path("codgUsuario").asInt(), phone, portalToken);
+    }
+
+    private static String phoneNumber(String value) {
+        String phone = value.replaceAll("[\\s().-]", "");
+        if (phone.matches("[0-9]{10,11}")) return "55" + phone;
+        return phone.matches("\\+?[0-9]{10,15}") ? phone.replaceFirst("^\\+", "") : "";
+    }
+
+    private FirstAccess currentFirstAccess(Session session) {
+        JsonNode identification = upstream.call("manager", "wooba/turUsuarios/" + session.login, "POST", null);
+        return eligibleFirstAccess(session, identification);
+    }
+
+    private void requireFirstAccess(Session session) {
+        if (session.firstAccess == null || !session.firstAccess.equals(currentFirstAccess(session))) {
+            throw new MobileFailure(403, "AUTENTICACAO_NECESSARIA");
+        }
+    }
+
+    JsonNode currentProfile(Session session) {
+        var result = profile(session);
+        if (session.firstAccess != null && !session.firstAccess.equals(currentFirstAccess(session))) {
+            result.put("senhaTemporaria", 0);
+            result.remove("tokenAcesso");
+        }
+        return result;
+    }
+
+    ObjectNode profile(Session session) {
+        if(session.primary)return (ObjectNode) session.profile.deepCopy();
         var result=MobileUpstream.JSON.createObjectNode();result.put("login",session.login);
-        result.put("senhaTemporaria",session.profile.path("senhaTemporaria").asInt());
-        String phone=session.profile.path("celular").asText("");result.put("celular",phone.length()<4?"":phone.substring(phone.length()-4));
+        result.put("senhaTemporaria", session.firstAccess != null ? 1 : 0);
+        String phone=session.firstAccess != null ? session.firstAccess.phone() : session.profile.path("celular").asText("");
+        result.put("celular",phone.length()<4?"":phone.substring(phone.length()-4));
         // Somente a indicação de conta encontrada é necessária na tela existente.
         result.put("email",session.profile.path("email").asText("").isBlank()?"":"cadastrado");
+        if (session.firstAccess != null && session.contact) result.put("tokenAcesso", session.firstAccess.portalToken());
         return result;
     }
     Map<String,Object> sendCode(Session session,String channel) {
@@ -257,12 +306,18 @@ public class MobileSessions {
         // Uma integracao lenta deve bloquear apenas o fluxo deste usuario.
         synchronized(session) {
             requireOpen(session);
-            requirePrimary(session);
-            limit("otp-user:"+session.login,5,900);
+            if (!session.primary && (session.firstAccess == null || !Set.of("sms", "whatsapp").contains(channel))) {
+                throw new MobileFailure(403, "AUTENTICACAO_NECESSARIA");
+            }
+            limit("otp-user:"+session.login.toLowerCase(Locale.ROOT),5,900);
             if(session.nextSend.isAfter(Instant.now()))throw new MobileFailure(429,"AGUARDE_PARA_REENVIAR");
             session.nextSend=Instant.now().plusSeconds(60);
             String code=String.format(Locale.ROOT,"%06d",random.nextInt(1_000_000));
-            if(copyEmail&&"sms".equals(channel))upstream.deliverLoginCode(session.profile,code);
+            if (!session.primary) {
+                requireFirstAccess(session);
+                // O e-mail do Portal continua separado da confirmação do telefone.
+                upstream.deliver(MobileUpstream.JSON.createObjectNode().put("celular", session.firstAccess.phone()), channel, code);
+            } else if(copyEmail&&"sms".equals(channel))upstream.deliverLoginCode(session.profile,code);
             else upstream.deliver(session.profile,channel,code);
             synchronized(this) {
                 requireOpen(session);
@@ -274,8 +329,19 @@ public class MobileSessions {
     JsonNode validateCode(Session session,String code) {
         synchronized(session) {
             requireOpen(session);
-            requirePrimary(session);
+            if (!session.primary && session.firstAccess == null) requirePrimary(session);
             if(session.otpHash==null||!session.otpUntil.isAfter(Instant.now())||++session.attempts>5||code==null||!code.matches("[0-9]{6}")||!MessageDigest.isEqual(session.otpHash.getBytes(StandardCharsets.UTF_8),otpHash(session,code).getBytes(StandardCharsets.UTF_8)))throw new MobileFailure(401,"CODIGO_INVALIDO");
+            if (!session.primary) {
+                requireFirstAccess(session);
+                JsonNode registered = registeredDevice(session);
+                synchronized (this) {
+                    requireOpen(session);
+                    session.otpHash = null;
+                    session.contactResetId = registered.path("resetValidacaoId").asText("");
+                    session.contact = true;
+                    return profile(session);
+                }
+            }
             session.otpHash=null;
             JsonNode account=upstream.call("manager","usuario/findByLogin/"+session.login,"GET",null);
             if(account.path("status").asInt()!=1)throw new MobileFailure(403,"USUARIO_INATIVO");
@@ -301,9 +367,22 @@ public class MobileSessions {
     }
     JsonNode device(Session session) {
         if(!session.primary) {
+            if (session.firstAccess != null) {
+                if (!session.contact) return MobileUpstream.JSON.valueToTree(
+                        Map.of("autorizado", false, "situacao", "NAO_CADASTRADO", "enviarEmail", 0));
+                requireFirstAccess(session);
+                JsonNode registered = registeredDevice(session);
+                boolean authorized = registered.path("autorizado").asBoolean()
+                        && session.device.equals(registered.path("codigoDispositivo").asText());
+                var result = MobileUpstream.JSON.createObjectNode().put("autorizado", authorized)
+                        .put("situacao", registered.path("situacao").asText("NAO_CADASTRADO"));
+                if (authorized) result.put("codigoDispositivo", session.device).put("codgDispositivo", registered.path("codgDispositivo").asInt());
+                return result;
+            }
             JsonNode registered=upstream.call("manager","dispositivo/login/"+session.login,"GET",null);
             // Mantém a indicação do canal existente, sem expor o cadastro nem autorizar a sessão limitada.
-            return MobileUpstream.JSON.valueToTree(Map.of("autorizado",false,"situacao","NAO_CADASTRADO","enviarEmail",registered.path("enviarEmail").asInt()));
+            return MobileUpstream.JSON.valueToTree(Map.of("autorizado",false,"situacao","NAO_CADASTRADO",
+                    "enviarEmail",registered.path("enviarEmail").asInt()));
         }
         JsonNode registered=registeredDevice(session);
         if(session.persisted)validateDevice(session,registered,false);
@@ -328,6 +407,14 @@ public class MobileSessions {
         JsonNode device=device(session);
         if(!device.path("autorizado").asBoolean(false)||!session.device.equals(device.path("codigoDispositivo").asText()))throw new MobileFailure(403,"DISPOSITIVO_NAO_AUTORIZADO");
     }
+    void requirePortalRecovery(Session session) {
+        if (session.primary) {
+            requireActive(session);
+            return;
+        }
+        if (!session.contact || session.firstAccess == null) requirePrimary(session);
+        if (!device(session).path("autorizado").asBoolean()) throw new MobileFailure(403, "DISPOSITIVO_NAO_AUTORIZADO");
+    }
     JsonNode recognize(Session session,JsonNode input) {
         requirePrimary(session);
         limit("recognize:"+session.login,10,300);
@@ -340,8 +427,11 @@ public class MobileSessions {
         persist(session,result);return result;
     }
     JsonNode register(Session session,String clientIp,JsonNode input) {
-        requirePrimary(session);
-        JsonNode device=device(session);
+        if (!session.primary) {
+            if (!session.contact) requirePrimary(session);
+            requireFirstAccess(session);
+        }
+        JsonNode device=session.primary ? device(session) : registeredDevice(session);
         if(!device.path("autorizado").asBoolean() && (!session.contact || !device.path("resetValidacaoId").asText("").equals(session.contactResetId)))
             throw new MobileFailure(403,"VALIDACAO_SMS_NECESSARIA");
         var body=MobileUpstream.JSON.createObjectNode();body.put("login",session.login);body.put("codigoDispositivo",session.device);

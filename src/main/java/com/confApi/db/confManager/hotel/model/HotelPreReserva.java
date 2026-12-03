@@ -1,5 +1,7 @@
 package com.confApi.db.confManager.hotel.model;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.confApi.db.confManager.usuario.dto.UsuarioDto;
 
 import java.io.Serializable;
@@ -17,6 +19,25 @@ public class HotelPreReserva implements Serializable {
     private Integer codgPacote = null;
     private String searchToken = null;
     private UsuarioDto usuario;
+    private String identificador;
+    private JsonNode hotelDO;
+
+    public String getIdentificador() {
+        return identificador;
+    }
+
+    public void setIdentificador(String identificador) {
+        this.identificador = identificador;
+    }
+
+    public JsonNode getHotelDO() {
+        return hotelDO;
+    }
+
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    public void setHotelDO(JsonNode hotelDO) {
+        this.hotelDO = hotelDO;
+    }
 
     public Boolean getIsCientePoliticaNaoReembolsavel() {
         return isCientePoliticaNaoReembolsavel;

@@ -30,7 +30,7 @@ public class MobileApi {
         return upstream.settings.initial("confapi")+path.substring(1);
     }
     @PostMapping("/sair") public ResponseEntity<?> close(HttpServletRequest request){sessions.close(session(request));return ResponseEntity.noContent().build();}
-    @GetMapping("/perfil") public JsonNode profile(HttpServletRequest request){return sessions.profile(session(request));}
+    @GetMapping("/perfil") public JsonNode profile(HttpServletRequest request){return sessions.currentProfile(session(request));}
     @PostMapping("/codigo/enviar") public Object send(@RequestBody JsonNode body,HttpServletRequest request){return sessions.sendCode(session(request),body.path("channel").asText("sms"),body.path("copyEmail").asBoolean(false));}
     @PostMapping("/codigo/validar") public Object validate(@RequestBody JsonNode body,HttpServletRequest request){return sessions.validateCode(session(request),body.path("code").asText());}
 
@@ -53,7 +53,11 @@ public class MobileApi {
             return ResponseEntity.ok(MobileUpstream.sanitized(upstream.call("manager","usuario/findByLogin/"+session.login,"GET",null)));
         }
         MobileRoutes.require(service,method,path,request.getQueryString());
-        sessions.requireActive(session);MobileRoutes.ownPath(service,path,request.getQueryString(),session);
+        if (!session.primary && "cservice".equals(service) && "POST".equals(method)
+                && path.matches("api/token/gerartoken/[^/]+/1") && request.getQueryString() == null) {
+            sessions.requirePortalRecovery(session);
+        } else sessions.requireActive(session);
+        MobileRoutes.ownPath(service,path,request.getQueryString(),session);
         sessions.limit("operation:"+session.login,180,60);
         if("manager".equals(service)&&(path.startsWith("token/")||path.startsWith("tokenNumber/"))) {
             String key=session.profile.path("tokenAcesso").asText("");

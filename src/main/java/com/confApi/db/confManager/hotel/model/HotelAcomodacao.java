@@ -1,5 +1,7 @@
 package com.confApi.db.confManager.hotel.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.confApi.db.confManager.hotelHospede.HotelHospede;
 import com.confApi.db.confManager.hotelQuartoValor.HotelQuartoValor;
 import com.confApi.db.confManager.reservaHotel.dto.ReservaHotel;
@@ -54,6 +56,9 @@ public class HotelAcomodacao implements Serializable {
     private String idUnico;
 
     private String sistema;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @ToString.Exclude
+    private JsonNode hotelDO;
 
     public HotelAcomodacao() {
         // Gera um UUID único no momento da criação do objeto
