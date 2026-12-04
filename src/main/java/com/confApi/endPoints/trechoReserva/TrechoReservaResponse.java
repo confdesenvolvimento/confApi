@@ -1,5 +1,6 @@
 package com.confApi.endPoints.trechoReserva;
 
+import com.confApi.db.confManager.trecho.Trecho;
 import com.confApi.endPoints.aeroporto.AeroportoResponse;
 import com.confApi.endPoints.companhiaAerea.CompanhiaResponse;
 import com.confApi.endPoints.obterRegraTarifaria.ObterRegraTarifaResponse;
@@ -9,6 +10,7 @@ import com.confApi.hub.aereo.VooHub;
 import lombok.Data;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 @Data
@@ -39,5 +41,15 @@ public class TrechoReservaResponse {
         this.tempoDeDuracao = trechoReservaHub.getTempoDeDuracao();
         this.identificacaoDaViagem = trechoReservaHub.getIdentificacaoDaViagem();
         this.obterRegraTarifaResponse = trechoReservaHub.getObterRegraTarifaResponse();
+    }
+
+    public TrechoReservaResponse(Trecho trecho, String sistema) {
+        this.sistema = sistema;
+        this.companhia = new CompanhiaResponse(trecho.getCodgCompanhiaAerea());
+        this.origem = new AeroportoResponse(trecho.getCodgAeroportoOrigem());
+        this.destino = new AeroportoResponse(trecho.getCodgAeroportoDestino());
+        this.voos = trecho.getVoos().stream().map(VooResponse::new)
+                .sorted(Comparator.comparing(VooResponse::getDataPartida, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
     }
 }

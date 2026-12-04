@@ -1,5 +1,6 @@
 package com.confApi.endPoints.voo;
 
+import com.confApi.db.confManager.voo.Voo;
 import com.confApi.endPoints.aeroporto.AeroportoResponse;
 import com.confApi.endPoints.assento.AssentoResponse;
 import com.confApi.endPoints.bagagem.BagagemResponse;
@@ -97,5 +98,31 @@ public class VooResponse {
         this.descricaocss = null;
         this.baseTarifaria = null;
         this.isCodeShare = null;
+    }
+
+    public VooResponse(Voo voo) {
+        this.origem = new AeroportoResponse(voo.getCodgAeroportoOrigem());
+        this.destino = new AeroportoResponse(voo.getCodgAeroportoDestino());
+        this.ciaMandatoria = new CompanhiaResponse(voo.getCodgCompanhiaAerea());
+        if (voo.getCodgCompanhiaAereaOperada() != null) {
+            this.ciaOperadora = new CompanhiaResponse(voo.getCodgCompanhiaAereaOperada());
+        }
+        this.dataPartida = voo.getDataHoraPartida();
+        this.dataChegada = voo.getDataHoraChegada();
+        this.numeroVoo = voo.getNumeroVoo();
+        this.classe = voo.getClasseTarifa();
+        this.baseTarifaria = voo.getBaseTarifa();
+        this.equipamento = voo.getAeronave();
+        this.cabine = voo.getCabine();
+        this.qtdEscalas = voo.getQtdEscalas();
+        this.tipoSegmento = voo.getTipoRota();
+        this.bagagemQuantidade = voo.getQtdBagagem();
+        this.bagagemPeso = voo.getPesoBagagem();
+        this.assentos = new ArrayList<>();
+        this.familia = voo.getFamilia();
+        this.familiaCodigo = voo.getCodgFamilia();
+        this.localizadorCia = voo.getLocalizadorCia();
+        this.status = voo.getStatusVoo();
+        this.isCodeShare = voo.getFlagCodeShare() == 1;
     }
 }

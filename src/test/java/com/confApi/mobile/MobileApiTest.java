@@ -36,6 +36,66 @@ class MobileApiTest {
             .contentType(MediaType.APPLICATION_JSON).content("{}"))
             .andExpect(status().isOk()).andExpect(content().string(""));
     }
+
+    @Test void consultaLegadaForneceLocalizadorDoManagerComHubVazio() throws Exception {
+        active();
+        responderConsultaAerea("v1", "{\"reservas\":[]}");
+        when(upstream.call("manager", "reservaAereo/localizador/ABC123", "GET", null))
+            .thenReturn(MobileUpstream.JSON.readTree("""
+                {"codgReservaAereo":77,"localizador":"ABC123","status":3,
+                 "codgUsuarioCriacao":{"codgUsuario":42},"passageiros":[{"nome":"Teste"}]}
+                """));
+        mvc.perform(post("/api/mobile/services/confapi/v1/aereo/carregarReserva")
+                .header("Authorization", access).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sistema\":\"Wooba\",\"localizador\":\"abc123\"}"))
+            .andExpect(status().isOk()).andExpect(content().json("""
+                {"exception":"RESERVA_NAO_CONFIRMADA_PELO_HUB","reservas":[{"localizador":"ABC123"}]}
+                """, true));
+    }
+
+    @Test void consultaLegadaPriorizaLocalizadorSolicitadoSemPromoverOutroResultado() throws Exception {
+        active();
+        responderConsultaAerea("v1", """
+            {"reservas":[{"localizador":"OUTRO1"},{"localizador":"ABC123","status":"Emitida"}]}
+            """);
+        mvc.perform(post("/api/mobile/services/confapi/v1/aereo/carregarReserva")
+                .header("Authorization", access).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sistema\":\"Wooba\",\"localizador\":\"ABC123\"}"))
+            .andExpect(status().isOk()).andExpect(content().json("""
+                {"reservas":[{"localizador":"ABC123","status":"Emitida"},{"localizador":"OUTRO1"}]}
+                """, true));
+        verify(upstream, never()).call("manager", "reservaAereo/localizador/ABC123", "GET", null);
+    }
+
+    @Test void consultaLegadaNaoEntregaLocalizadorDeOutraReservaOuUsuario() throws Exception {
+        active();
+        responderConsultaAerea("v1", "{\"exception\":\"INDISPONIVEL\",\"reservas\":[{\"localizador\":\"OUTRO1\"}]}");
+        when(upstream.call("manager", "reservaAereo/localizador/ABC123", "GET", null))
+            .thenReturn(MobileUpstream.JSON.readTree("""
+                {"codgReservaAereo":77,"localizador":"ABC123","codgUsuarioCriacao":{"codgUsuario":69}}
+                """));
+        mvc.perform(post("/api/mobile/services/confapi/v1/aereo/carregarReserva")
+                .header("Authorization", access).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sistema\":\"Wooba\",\"localizador\":\"ABC123\"}"))
+            .andExpect(status().isOk())
+            .andExpect(content().json("{\"exception\":\"INDISPONIVEL\",\"reservas\":[]}", true));
+    }
+
+    @Test void consultaV2PreservaRespostaVaziaDoHub() throws Exception {
+        active();
+        responderConsultaAerea("v2", "{\"reservas\":[]}");
+        mvc.perform(post("/api/mobile/services/confapi/v2/aereo/carregarReserva")
+                .header("Authorization", access).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sistema\":\"Wooba\",\"localizador\":\"ABC123\"}"))
+            .andExpect(status().isOk()).andExpect(content().json("{\"reservas\":[]}", true));
+        verify(upstream, never()).call("manager", "reservaAereo/localizador/ABC123", "GET", null);
+    }
+
+    private void responderConsultaAerea(String versao, String json) {
+        when(upstream.forward(eq("confapi"), eq(versao + "/aereo/carregarReserva"), isNull(), eq("POST"), any(), any()))
+            .thenReturn(new MobileUpstream.Response(200, MediaType.APPLICATION_JSON_VALUE,
+                    new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))));
+    }
     private void active() {
         when(upstream.call("manager","dispositivo/login/fixture?codigoDispositivo="+device,"GET",null))
             .thenReturn(MobileUpstream.JSON.valueToTree(Map.of("autorizado",true,"codigoDispositivo",device)));

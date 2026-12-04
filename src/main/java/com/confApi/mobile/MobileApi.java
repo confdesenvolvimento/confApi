@@ -72,8 +72,12 @@ public class MobileApi {
         String contentType=request.getContentType();
         if(body.length>0&&(contentType==null||!contentType.toLowerCase(Locale.ROOT).startsWith("application/json"))
             &&!("confapi".equals(service)&&Set.of("v1/ai/stt","v1/ai/sttrequest").contains(path)&&contentType!=null&&contentType.startsWith("multipart/form-data")))throw new MobileFailure(415,"FORMATO_INVALIDO");
+        JsonNode consultaAerea = null;
         if(body.length>0&&contentType!=null&&contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
             JsonNode input=MobileUpstream.JSON.readTree(body);MobileRoutes.identity(service,method,path,input,session);
+            if ("confapi".equals(service) && "POST".equals(method) && "v1/aereo/carregarReserva".equals(path)) {
+                consultaAerea = input;
+            }
             if("confapi".equals(service)&&"POST".equals(method)&&"v1/carro/reservar".equals(path)
                     &&input!=null&&input.path("reservaCarro").isObject()) {
                 // Captura a origem antes do encaminhamento interno, sem confiar em IP enviado pelo app.
@@ -112,6 +116,9 @@ public class MobileApi {
             if(bytes.length>20_000_000)throw new MobileFailure(502,"RESPOSTA_EXCEDIDA");
             if(bytes.length==0)return outgoing.build();
             JsonNode result=MobileUpstream.JSON.readTree(bytes);
+            if (consultaAerea != null) {
+                result = MobileReservaAerea.comLocalizadorDaReserva(consultaAerea, result, session, upstream);
+            }
             if("cservice".equals(service)&&"POST".equals(method)&&path.matches("api/token/(?:mobile/)?gerartoken/[^/]+/[0-9]+")) {
                 result=MobileTokenResponse.decode(result,upstream.settings);
                 outgoing.cacheControl(CacheControl.noStore());

@@ -224,9 +224,10 @@ public class GeradorPDFService {
 
     public void popularAereoPDFApp(GeradorAereoPDF geradorAereoPDF) {
         UsuarioResponse usuarioResponse = usuarioService.consultarUsuario(geradorAereoPDF.getUsuarioLogin());
-        usuarioResponse.setAgencia(new Agencia(geradorAereoPDF.getAgenciaCodg()));
-        ReservaAereoResponse reservaAereoResponse = reservaAereoService.consultarLocalizador(
-                new ReservaAereoConsultarLocalizadorRequest(geradorAereoPDF, usuarioResponse.getAgencia()));
+        Agencia agenciaSolicitada = new Agencia(geradorAereoPDF.getAgenciaCodg());
+        ReservaAereoResponse reservaAereoResponse = reservaAereoService.consultarLocalizadorParaEmail(
+                new ReservaAereoConsultarLocalizadorRequest(geradorAereoPDF, agenciaSolicitada), usuarioResponse);
+        usuarioResponse.setAgencia(agenciaSolicitada);
         GeradorAereoPDFModel modelo = new GeradorAereoPDFModel(
                 new ReservaAereoModel(reservaAereoResponse),
                 new UsuarioConfDto(usuarioResponse),

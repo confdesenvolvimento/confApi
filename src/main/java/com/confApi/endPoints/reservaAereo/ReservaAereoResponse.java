@@ -25,8 +25,10 @@ import java.time.ZonedDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 
 @Data
 public class ReservaAereoResponse {
@@ -89,6 +91,15 @@ public class ReservaAereoResponse {
 
     public ReservaAereoResponse(ConsultarLocalizadorResponseHub pesquisaResponseHubList,
                                 ReservaAereo pesquisaResponseDb) {
+        this(pesquisaResponseHubList, pesquisaResponseDb, false);
+    }
+
+    static ReservaAereoResponse comItinerarioDoManager(ReservaAereo db) {
+        return new ReservaAereoResponse(null, db, true);
+    }
+
+    private ReservaAereoResponse(ConsultarLocalizadorResponseHub pesquisaResponseHubList,
+                                 ReservaAereo pesquisaResponseDb, boolean itinerarioDoManager) {
 
         // garante listas inicializadas
         this.trechos = new ArrayList<>();
@@ -98,14 +109,13 @@ public class ReservaAereoResponse {
         this.recebimentos = new ArrayList<>();
 
         // 1) preenche a partir da API (hub) – equivalente ao populaReservaFromApi
-        System.out.println("TESTE pesquisaResponseHubList: " + pesquisaResponseHubList);
         if (pesquisaResponseHubList != null) {
             preencherComHub(pesquisaResponseHubList);
         }
 
         // 2) overlay com dados do banco – equivalente ao populaReservaFromDB
         if (pesquisaResponseDb != null) {
-            preencherComDb(pesquisaResponseDb);
+            preencherComDb(pesquisaResponseDb, itinerarioDoManager);
         }
     }
 
@@ -208,9 +218,26 @@ public class ReservaAereoResponse {
     /* ============================================================
        Preencher com dados do DB (equivalente ao populaReservaFromDB)
        ============================================================ */
-    private void preencherComDb(ReservaAereo db) {
+    private void preencherComDb(ReservaAereo db, boolean itinerarioDoManager) {
 
         this.codgReservaAereoDB = db.getCodgReservaAereo().longValue();
+        if (itinerarioDoManager) {
+            this.localizador = db.getLocalizador().trim();
+            this.sistema = db.getCodgSistema() == null ? null : db.getCodgSistema().getNomeSistema();
+            this.companhiaAerea = db.getCodgCompanhiaAerea() == null ? null : db.getCodgCompanhiaAerea().getNomeCia();
+            this.statusReserva = switch (Objects.requireNonNullElse(db.getStatus(), 0)) {
+                case 1 -> "Ativa";
+                case 2 -> "Cancelada";
+                case 3 -> "Emitida";
+                default -> null;
+            };
+            this.prazoReserva = db.getDataLimiteEmissao();
+            this.descricaoMotivoCancelamento = db.getDescMotivoCancelamento();
+            this.trechos = db.getTrechos().stream().map(trecho -> new TrechoReservaResponse(trecho, sistema))
+                    .sorted(Comparator.comparing(trecho -> trecho.getVoos().get(0).getDataPartida(),
+                            Comparator.nullsLast(Comparator.naturalOrder())))
+                    .toList();
+        }
         if (db.getIata() != null) {
             this.iata = db.getIata();
         }
@@ -362,11 +389,12 @@ public class ReservaAereoResponse {
                     });
                 }
 
-                // Bilhetes do DB – evitando duplicar bilhetes já vindos da API
-                if (paxDb.getBilhetes() != null) {
-                    paxDb.getBilhetes().forEach(bilheteDb -> {
-                        this.isExibirTkt = true;
-                    });
+                if (paxDb.getBilhetes() != null && !paxDb.getBilhetes().isEmpty()) {
+                    this.isExibirTkt = true;
+                    if (itinerarioDoManager) {
+                        pResp.setBilhetes(paxDb.getBilhetes().stream().filter(Objects::nonNull)
+                                .map(BilheteResponse::new).toList());
+                    }
                 }
             });
         }
