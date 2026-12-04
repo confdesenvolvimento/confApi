@@ -9,6 +9,8 @@ import com.confApi.db.confManager.sistema.Sistema;
 import com.confApi.db.confManager.trecho.Trecho;
 import com.confApi.db.confManager.usuario.Usuario;
 import com.confApi.hub.aereo.ReservaAereoModel;
+import com.confApi.wooba.sales.WoobaClienteContexto;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.io.Serializable;
@@ -34,6 +36,8 @@ public class ReservaAereo implements Serializable {
     private Sistema codgSistema;
     private CompanhiaAerea codgCompanhiaAerea;
     private Agencia codgAgencia;
+    @JsonIgnore
+    private WoobaClienteContexto clienteWooba;
     private Integer codgUsuarioEmissao;
     private Integer codgUsuarioCancelamento;
     private ReservaPacote codgReservaPacote;
@@ -268,6 +272,14 @@ public class ReservaAereo implements Serializable {
 
     public void setCodgAgencia(Agencia codgAgencia) {
         this.codgAgencia = codgAgencia;
+    }
+
+    public WoobaClienteContexto getClienteWooba() {
+        return clienteWooba;
+    }
+
+    public void setClienteWooba(WoobaClienteContexto clienteWooba) {
+        this.clienteWooba = clienteWooba;
     }
 
     public Integer getCodgUsuarioEmissao() {

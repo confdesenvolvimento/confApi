@@ -14,9 +14,6 @@ import com.confApi.db.confManager.usuario.Usuario;
 import com.confApi.db.confManager.voo.Voo;
 import com.confApi.endPoints.agencia.AgenciaApi;
 import com.confApi.endPoints.usuario.UsuarioApi;
-import com.confApi.util.TelegramErrorAlert;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -38,12 +35,6 @@ public class WoobaAirReservationManagerResolver {
     private final CompanhiaAereaApi companhiaAereaApi;
     private final AeroportoService aeroportoService;
     private final FormaPagamentoApi formaPagamentoApi;
-
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
-
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled = true;
 
     public WoobaAirReservationManagerResolver(AgenciaApi agenciaApi,
                                               UsuarioApi usuarioApi,
@@ -116,11 +107,10 @@ public class WoobaAirReservationManagerResolver {
         Agencia agenciaWooba = reserva.getCodgAgencia();
         if (agenciaWooba == null || agenciaWooba.getIdWoobaAgencia() == null) {
             LOG.log(Level.WARNING, "Reserva Wooba sem Agency.Id para localizar agencia. Localizador: {0}", reserva.getLocalizador());
-            alertarErro("Reserva Wooba sem Agency.Id para localizar agencia. Localizador: " + reserva.getLocalizador());
             return;
         }
 
-        Agencia agenciaManager = agenciaApi.findByIdWoobaAgencia(agenciaWooba.getIdWoobaAgencia());
+        Agencia agenciaManager = agenciaApi.findByIdWoobaAgenciaParaImportacao(agenciaWooba.getIdWoobaAgencia());
         if (agenciaManager != null && agenciaManager.getCodgAgencia() != null) {
             reserva.setCodgAgencia(agenciaManager);
             return;
@@ -131,19 +121,16 @@ public class WoobaAirReservationManagerResolver {
                 "Agencia nao localizada no Manager por id_wooba_agencia={0}. Localizador: {1}",
                 new Object[]{agenciaWooba.getIdWoobaAgencia(), reserva.getLocalizador()}
         );
-        alertarErro("Agencia nao localizada no Manager por id_wooba_agencia="
-                + agenciaWooba.getIdWoobaAgencia() + ". Localizador: " + reserva.getLocalizador());
     }
 
     private void resolverUsuario(ReservaAereo reserva) {
         Usuario usuarioWooba = reserva.getCodgUsuarioCriacao();
         if (usuarioWooba == null || isBlank(usuarioWooba.getLoginUsuario())) {
             LOG.log(Level.WARNING, "Reserva Wooba sem User.Username para localizar usuario. Localizador: {0}", reserva.getLocalizador());
-            alertarErro("Reserva Wooba sem User.Username para localizar usuario. Localizador: " + reserva.getLocalizador());
             return;
         }
 
-        Usuario usuarioManager = usuarioApi.consultaUsuarioByLogin(usuarioWooba.getLoginUsuario());
+        Usuario usuarioManager = usuarioApi.consultaUsuarioByLoginParaImportacao(usuarioWooba.getLoginUsuario());
         if (usuarioManager != null && usuarioManager.getCodgUsuario() != null) {
             reserva.setCodgUsuarioCriacao(usuarioManager);
             return;
@@ -154,8 +141,6 @@ public class WoobaAirReservationManagerResolver {
                 "Usuario nao localizado no Manager por login_usuario={0}. Localizador: {1}",
                 new Object[]{usuarioWooba.getLoginUsuario(), reserva.getLocalizador()}
         );
-        alertarErro("Usuario nao localizado no Manager por login_usuario="
-                + usuarioWooba.getLoginUsuario() + ". Localizador: " + reserva.getLocalizador());
     }
 
     private void resolverCompanhiasEAeroportos(ReservaAereo reserva) {
@@ -225,8 +210,6 @@ public class WoobaAirReservationManagerResolver {
                 "Companhia aerea nao localizada no Manager por iata_cia={0}. Localizador: {1}",
                 new Object[]{String.join("/", iatas), localizador}
         );
-        alertarErro("Companhia aerea nao localizada no Manager por iata_cia="
-                + String.join("/", iatas) + ". Localizador: " + localizador);
         companhiaWooba.setIataCia(WoobaAirlineCodeNormalizer.canonicalIata(companhiaWooba.getIataCia()));
         return companhiaWooba;
     }
@@ -240,7 +223,7 @@ public class WoobaAirReservationManagerResolver {
 
         String iata = aeroportoWooba.getIataAeroporto().trim().toUpperCase(Locale.ROOT);
         if (!cache.containsKey(iata)) {
-            cache.put(iata, aeroportoService.findAeroportoByIata(iata));
+            cache.put(iata, aeroportoService.findAeroportoByIataParaImportacao(iata));
         }
 
         Aeroporto aeroportoManager = cache.get(iata);
@@ -253,8 +236,6 @@ public class WoobaAirReservationManagerResolver {
                 "Aeroporto nao localizado no Manager por iata_aeroporto={0}. Localizador: {1}",
                 new Object[]{iata, localizador}
         );
-        alertarErro("Aeroporto nao localizado no Manager por iata_aeroporto="
-                + iata + ". Localizador: " + localizador);
         return aeroportoWooba;
     }
 
@@ -287,8 +268,6 @@ public class WoobaAirReservationManagerResolver {
                     "Forma de pagamento nao localizada no Manager por nome_forma_pagto={0}. Localizador: {1}",
                     new Object[]{nomeForma, reserva.getLocalizador()}
             );
-            alertarErro("Forma de pagamento nao localizada no Manager por nome_forma_pagto="
-                    + nomeForma + ". Localizador: " + reserva.getLocalizador());
         }
     }
 
@@ -296,9 +275,4 @@ public class WoobaAirReservationManagerResolver {
         return value == null || value.trim().isEmpty();
     }
 
-    private void alertarErro(String mensagem) {
-        if (telegramEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, mensagem);
-        }
-    }
 }

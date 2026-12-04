@@ -3,8 +3,6 @@ package com.confApi.db.confManager.formaPagamento;
 import com.confApi.confApp.ConfAppResp;
 import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
-import com.confApi.util.TelegramErrorAlert;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -12,25 +10,19 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 @Service
 public class FormaPagamentoApi {
 
-    private static final Logger LOG = Logger.getLogger(FormaPagamentoApi.class.getName());
-
     private final RestTemplate restTemplate;
     private final ConfAppService confAppService;
-
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
 
     public FormaPagamentoApi(RestTemplate restTemplate, ConfAppService confAppService) {
         this.restTemplate = restTemplate;
@@ -75,16 +67,8 @@ public class FormaPagamentoApi {
                                     && forma.getNomeFormaPagto().toUpperCase(Locale.ROOT).contains(upperNome))
                             .findFirst()
                             .orElse(formas.get(0)));
-        } catch (Exception e) {
-            LOG.log(Level.WARNING, "Nao foi possivel consultar forma de pagamento por nome: " + nomeNormalizado, e);
-            alertarErro("Nao foi possivel consultar forma de pagamento por nome " + nomeNormalizado, e);
+        } catch (HttpClientErrorException.NotFound ex) {
             return null;
-        }
-    }
-
-    private void alertarErro(String mensagem, Exception e) {
-        if (telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, mensagem, e);
         }
     }
 

@@ -8,6 +8,7 @@ import com.confApi.endPoints.recebimento.RecebimentoApi;
 import com.confApi.endPoints.reservaAereo.ReservaAereoApi;
 import com.confApi.wooba.sales.dto.WoobaSalesDetailsResponse;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -27,6 +28,9 @@ public class WoobaIssuedAirReservationImportService {
     private final WoobaAirReservationSyncService sync;
     private final ReservaAereoApi reservas;
     private final RecebimentoApi recebimentos;
+
+    @Autowired
+    private WoobaClienteImportacao importacaoClientes = new WoobaClienteImportacao(false);
 
     public WoobaIssuedAirReservationImportService(WoobaSalesClient client, WoobaAirReservationMapper mapper,
             WoobaAirReservationManagerResolver resolver, WoobaAirReservationSyncService sync,
@@ -51,15 +55,17 @@ public class WoobaIssuedAirReservationImportService {
 
     void processarDetailsImportacaoManual(WoobaSalesDetailsResponse details, String loginAlternativo) {
         synchronized (sync) {
-            ReservaAereo expected = mapper.toReservaAereo(details, null);
+            ReservaAereo expected = mapearElegivel(details, 1);
+            if (expected == null) throw new IllegalStateException("Reserva não elegível para importação manual.");
             resolver.validarUsuarioImportacaoManual(expected, loginAlternativo);
             // Confere os usuarios dos TKT antes de qualquer gravacao do AIR ou divisao.
             for (JsonNode link : details.getTransaction().path("Links")) {
                 if (!WoobaSalesListTransactions.matches(link, 100, 4)) continue;
                 WoobaSalesDetailsResponse ticket = client.details(requiredUniqueId(link));
-                if (!elegivel(ticket, 100)) throw new IllegalStateException("Bilhete vinculado nao esta emitido/elegivel.");
-                ReservaAereo related = mapper.toReservaAereo(ticket, null);
+                ReservaAereo related = mapearElegivel(ticket, 100);
+                if (related == null) throw new IllegalStateException("Bilhete vinculado nao esta emitido/elegivel.");
                 validarMesmaReserva(expected, related);
+                validarClienteVinculado(details, expected, ticket, related);
                 resolver.validarUsuarioImportacaoManual(related, loginAlternativo);
             }
             processarDetails(details, 1, r -> resolver.resolverReferenciasManagerImportacaoManual(r, loginAlternativo));
@@ -69,67 +75,104 @@ public class WoobaIssuedAirReservationImportService {
     private void processarDetails(WoobaSalesDetailsResponse details, int type, UnaryOperator<ReservaAereo> referencias) {
         // Compartilha a exclusao mutua com o webhook e o polling de reservadas nesta instancia.
         synchronized (sync) {
-            if (!elegivel(details, type)) {
+            ReservaAereo expected = mapearElegivel(details, type);
+            if (expected == null) {
                 return;
             }
-            ReservaAereo expected = mapper.toReservaAereo(details, null);
             if (list(expected.getPassageiros()).isEmpty()) {
                 throw new IllegalStateException("Details emitido sem passageiros: " + expected.getLocalizador());
             }
             ReservaAereo existing = buscar(expected);
-            if (existing != null && (Integer.valueOf(2).equals(existing.getStatus())
-                    || (type == 100 && completa(existing, expected)))) {
+            if (existing != null && Integer.valueOf(2).equals(existing.getStatus())) {
                 return;
             }
-            reconciliarDivisao(details, expected, referencias);
 
             if (type == 100) {
-                // O details de um bilhete nao representa a lista completa de passageiros.
-                boolean hasParent = false;
-                for (JsonNode link : details.getTransaction().path("Links")) {
-                    if (link.path("TransactionType").asInt() == 1) {
-                        hasParent = true;
-                        WoobaSalesDetailsResponse parent = client.details(requiredUniqueId(link));
-                        if (!elegivel(parent, 1)) {
-                            return;
-                        }
-                        validarMesmaReserva(expected, mapper.toReservaAereo(parent, null));
-                        importar(parent, true, referencias);
-                        break;
-                    }
-                }
-                if (!hasParent && existing == null) {
-                    throw new IllegalStateException("Bilhete sem vinculo AIR para criar a reserva completa.");
-                }
+                importarBilhete(details, expected, existing, referencias);
+                return;
             }
 
-            boolean paymentsFromTickets = type == 1 && temBilhetesVinculados(details);
-            importar(details, paymentsFromTickets, referencias);
-            if (type == 1) {
-                for (JsonNode link : details.getTransaction().path("Links")) {
-                    if (WoobaSalesListTransactions.matches(link, 100, 4)) {
-                        WoobaSalesDetailsResponse ticket = client.details(requiredUniqueId(link));
-                        if (elegivel(ticket, 100)) {
-                            validarMesmaReserva(expected, mapper.toReservaAereo(ticket, null));
-                            importar(ticket, false, referencias);
-                        }
+            reconciliarDivisao(details, expected, referencias);
+            boolean paymentsFromTickets = temBilhetesVinculados(details);
+            boolean conferirBilhetesAntesDeGravar = importacaoClientes.habilitada() && paymentsFromTickets;
+            List<DetailsMapeado> bilhetes = new ArrayList<>();
+            if (!conferirBilhetesAntesDeGravar) {
+                importar(details, expected, paymentsFromTickets, referencias);
+            }
+            for (JsonNode link : details.getTransaction().path("Links")) {
+                if (!WoobaSalesListTransactions.matches(link, 100, 4)) continue;
+                WoobaSalesDetailsResponse ticket = client.details(requiredUniqueId(link));
+                ReservaAereo related = mapearElegivel(ticket, 100);
+                if (related == null) {
+                    if (expected.getClienteWooba() != null) {
+                        throw new IllegalStateException("Bilhete vinculado à reserva com cliente não elegível.");
                     }
+                    continue;
                 }
+                validarMesmaReserva(expected, related);
+                validarClienteVinculado(details, expected, ticket, related);
+                if (conferirBilhetesAntesDeGravar) {
+                    bilhetes.add(new DetailsMapeado(ticket, related));
+                } else {
+                    importar(ticket, related, false, referencias);
+                }
+            }
+            if (conferirBilhetesAntesDeGravar) {
+                importar(details, expected, paymentsFromTickets, referencias);
+            }
+            for (DetailsMapeado bilhete : bilhetes) {
+                importar(bilhete.details(), bilhete.reserva(), false, referencias);
             }
         }
     }
 
-    private boolean elegivel(WoobaSalesDetailsResponse details, int type) {
+    private void importarBilhete(WoobaSalesDetailsResponse details, ReservaAereo expected, ReservaAereo existing,
+            UnaryOperator<ReservaAereo> referencias) {
+        boolean completoSemCliente = existing != null && expected.getClienteWooba() == null && completa(existing, expected);
+        if (completoSemCliente && !importacaoClientes.habilitada()) {
+            return;
+        }
+
+        // A reserva AIR confirma o cliente e os passageiros do bilhete.
+        String airId = identificarAirDoBilhete(details);
+        if (airId == null && completoSemCliente) return;
+        WoobaSalesDetailsResponse parent = airId == null ? null : client.details(airId);
+        ReservaAereo parentReserva = null;
+        if (airId != null) {
+            parentReserva = mapearElegivel(parent, 1);
+            if (parentReserva == null || (completoSemCliente && parentReserva.getClienteWooba() == null)) return;
+            validarMesmaReserva(expected, parentReserva);
+            validarClienteVinculado(parent, parentReserva, details, expected);
+        }
+        if (parent == null && (existing == null || expected.getClienteWooba() != null)) {
+            throw new IllegalStateException("Bilhete sem vínculo AIR para confirmar a reserva e o cliente.");
+        }
+        reconciliarDivisao(details, expected, referencias);
+        if (parent != null) {
+            importar(parent, parentReserva, true, referencias);
+        }
+        importar(details, expected, false, referencias);
+    }
+
+    private record DetailsMapeado(WoobaSalesDetailsResponse details, ReservaAereo reserva) { }
+
+    private ReservaAereo mapearElegivel(WoobaSalesDetailsResponse details, int type) {
         if (details == null || details.getTransaction() == null) {
             throw new IllegalStateException("Wooba nao retornou details da transacao vinculada.");
         }
-        JsonNode transaction = details.getTransaction();
-        return WoobaSalesListTransactions.matches(transaction.path("Header"), type, 4)
-                && !transaction.path("Context").hasNonNull("Customer");
+        if (!WoobaSalesListTransactions.matches(details.getTransaction().path("Header"), type, 4)) {
+            return null;
+        }
+        ReservaAereo reserva = mapper.toReservaAereo(details, null);
+        if (!importacaoClientes.permite(reserva)) {
+            return null;
+        }
+        WoobaClienteImportacao.validarCliente(reserva);
+        return reserva;
     }
 
-    private void importar(WoobaSalesDetailsResponse details, boolean paymentsFromTickets, UnaryOperator<ReservaAereo> referencias) {
-        ReservaAereo expected = mapper.toReservaAereo(details, null);
+    private void importar(WoobaSalesDetailsResponse details, ReservaAereo expected, boolean paymentsFromTickets,
+            UnaryOperator<ReservaAereo> referencias) {
         // O pagamento agregado do AIR nao deve ser somado aos pagamentos individuais dos TKT.
         if (paymentsFromTickets) {
             expected.setRecebimentos(List.of());
@@ -139,7 +182,8 @@ public class WoobaIssuedAirReservationImportService {
         }
         ReservaAereo existing = buscar(expected);
         if (existing != null) {
-            if (Integer.valueOf(2).equals(existing.getStatus()) || completa(existing, expected)) {
+            if (Integer.valueOf(2).equals(existing.getStatus())
+                    || (expected.getClienteWooba() == null && completa(existing, expected))) {
                 return;
             }
             for (Passageiro passenger : list(expected.getPassageiros())) {
@@ -152,7 +196,7 @@ public class WoobaIssuedAirReservationImportService {
         verificarVinculosAnteriores(expected, details.getTransaction().path("Links"));
         WoobaAirReservationSyncResult result = sync.sincronizar(referencias.apply(expected));
         if (!"PROCESSED".equals(result.getAction())) {
-            throw new IllegalStateException("Emissao pendente: " + result.getReason());
+            throw new IllegalStateException("Emissao pendente: " + result.getReason(), result.causaCampoAusente());
         }
         // O Manager legado pode retornar 2xx mesmo quando a atualizacao dos bilhetes falha.
         ReservaAereo freshExpected = mapper.toReservaAereo(details, null);
@@ -162,7 +206,7 @@ public class WoobaIssuedAirReservationImportService {
         ReservaAereo saved = buscar(freshExpected);
         if (saved == null || !completa(saved, freshExpected)) {
             throw new IllegalStateException("Manager ainda nao confirmou reserva, bilhetes e pagamentos: "
-                    + freshExpected.getLocalizador());
+                    + freshExpected.getLocalizador(), result.causaCampoAusente());
         }
     }
 
@@ -288,19 +332,21 @@ public class WoobaIssuedAirReservationImportService {
                 }
             }
         }
-        if (!elegivel(air, 1)) throw new IllegalStateException("Divisao sem AIR emitida elegivel.");
-        ReservaAereo destination = mapper.toReservaAereo(air, null);
+        ReservaAereo destination = mapearElegivel(air, 1);
+        if (destination == null) throw new IllegalStateException("Divisao sem AIR emitida elegivel.");
         validarMesmaReserva(expected, destination);
+        validarClienteVinculado(air, destination, details, expected);
         destination.setRecebimentos(new ArrayList<>());
         for (Passageiro passenger : list(destination.getPassageiros())) passenger.setBilhetes(new ArrayList<>());
         Set<String> loaded = new HashSet<>();
         for (JsonNode link : air.getTransaction().path("Links")) {
             if (!WoobaSalesListTransactions.matches(link, 100, 4) || !loaded.add(requiredUniqueId(link))) continue;
             WoobaSalesDetailsResponse ticket = client.details(requiredUniqueId(link));
-            if (!elegivel(ticket, 100)) throw new IllegalStateException("Bilhete da divisao nao esta emitido/elegivel.");
-            ReservaAereo ticketReservation = mapper.toReservaAereo(ticket, null);
+            ReservaAereo ticketReservation = mapearElegivel(ticket, 100);
+            if (ticketReservation == null) throw new IllegalStateException("Bilhete da divisao nao esta emitido/elegivel.");
             validarMesmaReserva(destination, ticketReservation);
             validarAgenciaWooba(air, ticket);
+            validarClienteVinculado(air, destination, ticket, ticketReservation);
             for (Passageiro ticketPassenger : list(ticketReservation.getPassageiros())) {
                 Passageiro passenger = encontrarPassageiro(destination, ticketPassenger);
                 if (passenger == null) throw new IllegalStateException("Passageiro do TKT nao pertence ao AIR da divisao.");
@@ -318,16 +364,22 @@ public class WoobaIssuedAirReservationImportService {
         if (!originalId.startsWith("AIR-")) throw new IllegalStateException("Original sem referencia AIR para conferir divisao.");
         WoobaSalesDetailsResponse originalDetails = client.details(originalId);
         if (originalDetails == null || originalDetails.getTransaction() == null
-                || originalDetails.getTransaction().path("Header").path("TransactionType").asInt() != 1
-                || originalDetails.getTransaction().path("Context").hasNonNull("Customer")) {
+                || originalDetails.getTransaction().path("Header").path("TransactionType").asInt() != 1) {
             throw new IllegalStateException("Details da original indisponivel ou nao elegivel para divisao.");
         }
         ReservaAereo originalNow = mapper.toReservaAereo(originalDetails, null);
+        if (!importacaoClientes.permite(originalNow)) {
+            throw new IllegalStateException("Importação de clientes da ApiSales desabilitada para a reserva original.");
+        }
         if (list(originalNow.getPassageiros()).isEmpty()) {
             throw new IllegalStateException("AIR original sem passageiros para conferir a divisao.");
         }
         validarMesmaReserva(original, originalNow);
         validarAgenciaWooba(air, originalDetails);
+        validarClienteVinculado(originalDetails, originalNow, air, destination);
+        if (destination.getClienteWooba() == null && originalNow.getClienteWooba() != null) {
+            destination.setClienteWooba(originalNow.getClienteWooba());
+        }
         for (Passageiro passenger : destination.getPassageiros()) {
             if (list(originalNow.getPassageiros()).stream().anyMatch(p ->
                     normalize(p.getNomePassageiro()).equals(normalize(passenger.getNomePassageiro()))
@@ -349,6 +401,21 @@ public class WoobaIssuedAirReservationImportService {
         if (saved == null || !completa(saved, destination) || sourceAfter == null
                 || numerosBilhetes(sourceAfter).stream().anyMatch(movedTickets::contains)) {
             throw new IllegalStateException("Manager nao confirmou os vinculos apos a divisao.");
+        }
+    }
+
+    private void validarClienteVinculado(WoobaSalesDetailsResponse airDetails, ReservaAereo air,
+            WoobaSalesDetailsResponse relatedDetails, ReservaAereo related) {
+        WoobaClienteContexto clienteAir = air.getClienteWooba();
+        WoobaClienteContexto outroCliente = related.getClienteWooba();
+        if (clienteAir == null && outroCliente == null) {
+            return;
+        }
+        validarAgenciaWooba(airDetails, relatedDetails);
+        WoobaClienteImportacao.validarCliente(air);
+        WoobaClienteImportacao.validarCliente(related);
+        if (clienteAir == null || (outroCliente != null && !clienteAir.idExterno().equals(outroCliente.idExterno()))) {
+            throw new IllegalStateException("Cliente divergente entre a reserva Wooba e o documento vinculado.");
         }
     }
 
@@ -395,6 +462,20 @@ public class WoobaIssuedAirReservationImportService {
             }
         }
         return false;
+    }
+
+    private String identificarAirDoBilhete(WoobaSalesDetailsResponse details) {
+        String airId = null;
+        for (JsonNode link : details.getTransaction().path("Links")) {
+            if (link.path("TransactionType").asInt() != 1) continue;
+            String candidato = requiredUniqueId(link);
+            if (!importacaoClientes.habilitada()) return candidato;
+            if (airId != null && !airId.equals(candidato)) {
+                throw new IllegalStateException("Bilhete com mais de um AIR vinculado. Confira a reserva antes de importar.");
+            }
+            airId = candidato;
+        }
+        return airId;
     }
 
     private String normalize(String text) {

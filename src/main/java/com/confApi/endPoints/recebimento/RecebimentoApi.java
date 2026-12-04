@@ -83,7 +83,6 @@ public class RecebimentoApi {
             );
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "Erro ao gravar recebimento da reserva Wooba.", e);
-            alertarErro("Erro ao gravar recebimento da reserva Wooba", e);
             throw e;
         }
     }
@@ -120,7 +119,6 @@ public class RecebimentoApi {
             );
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "Erro ao atualizar recebimento da reserva Wooba. Id: " + codgRecebimento, e);
-            alertarErro("Erro ao atualizar recebimento da reserva Wooba. Id " + codgRecebimento, e);
             throw e;
         }
     }

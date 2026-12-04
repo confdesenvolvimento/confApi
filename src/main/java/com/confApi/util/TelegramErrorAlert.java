@@ -24,20 +24,22 @@ public class TelegramErrorAlert {
     }
 
     public void enviar(Object source, String mensagem, Exception e) {
+        tentarEnviar(source, mensagem, e);
+    }
+
+    public boolean tentarEnviar(Object source, String mensagem, Throwable erro) {
         try {
-            MensagemRequest msg = new MensagemRequest(mensagemComErro(mensagem, e));
+            MensagemRequest msg = new MensagemRequest(ErrorDiagnostic.format(mensagem, erro));
             msg.setMetodo(metodoChamador());
             msg.setClasse(classe(source));
             msg.setProjeto("CONFAPI : " + getServerName());
 
-            telegramService.enviarLogDeErros(msg);
+            String resposta = telegramService.enviarLogDeErros(msg);
+            return resposta != null && resposta.startsWith("[LOG DE ERRO ENVIADO]");
         } catch (Exception telegramException) {
             LOG.log(Level.WARNING, "Nao foi possivel enviar alerta de erro para o Telegram.", telegramException);
+            return false;
         }
-    }
-
-    private String mensagemComErro(String mensagem, Exception e) {
-        return ErrorDiagnostic.format(mensagem, e);
     }
 
     private String classe(Object source) {

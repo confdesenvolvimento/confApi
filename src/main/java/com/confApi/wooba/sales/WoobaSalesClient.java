@@ -16,7 +16,6 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -74,25 +73,8 @@ public class WoobaSalesClient {
         String contexto = contextoRequestWooba(url, "UniqueId", transactionUniqueId, headers);
         rastrear("Chamando Wooba Sales details. " + contexto);
 
-        ResponseEntity<WoobaSalesDetailsResponse> response;
-        try {
-            response = restTemplate.exchange(
-                    url,
-                    HttpMethod.POST,
-                    new HttpEntity<>(request, headers),
-                    WoobaSalesDetailsResponse.class
-            );
-        } catch (HttpStatusCodeException ex) {
-            alertarErro("Wooba Sales details retornou erro HTTP. " + contexto
-                    + ", Status=" + ex.getRawStatusCode()
-                    + ", Body=" + limitar(ex.getResponseBodyAsString()), ex);
-            throw ex;
-        } catch (Exception ex) {
-            alertarErro("Wooba Sales details falhou antes de retornar resposta. " + contexto
-                    + ", Erro=" + ex.getClass().getSimpleName()
-                    + " - " + safe(ex.getMessage()), ex);
-            throw ex;
-        }
+        ResponseEntity<WoobaSalesDetailsResponse> response = restTemplate.exchange(
+                url, HttpMethod.POST, new HttpEntity<>(request, headers), WoobaSalesDetailsResponse.class);
 
         WoobaSalesDetailsResponse body = response.getBody();
         if (!response.getStatusCode().is2xxSuccessful() || body == null) {
@@ -118,25 +100,8 @@ public class WoobaSalesClient {
         String contexto = contextoRequestWooba(url, "Endpoint", "sales/list", headers);
         rastrear("Chamando Wooba Sales list. " + contexto);
 
-        ResponseEntity<JsonNode> response;
-        try {
-            response = restTemplate.exchange(
-                    url,
-                    HttpMethod.POST,
-                    new HttpEntity<>(prepararListRequest(request), headers),
-                    JsonNode.class
-            );
-        } catch (HttpStatusCodeException ex) {
-            alertarErro("Wooba Sales list retornou erro HTTP. " + contexto
-                    + ", Status=" + ex.getRawStatusCode()
-                    + ", Body=" + limitar(ex.getResponseBodyAsString()), ex);
-            throw ex;
-        } catch (Exception ex) {
-            alertarErro("Wooba Sales list falhou antes de retornar resposta. " + contexto
-                    + ", Erro=" + ex.getClass().getSimpleName()
-                    + " - " + safe(ex.getMessage()), ex);
-            throw ex;
-        }
+        ResponseEntity<JsonNode> response = restTemplate.exchange(
+                url, HttpMethod.POST, new HttpEntity<>(prepararListRequest(request), headers), JsonNode.class);
 
         JsonNode body = response.getBody();
         if (!response.getStatusCode().is2xxSuccessful() || body == null) {
@@ -236,12 +201,6 @@ public class WoobaSalesClient {
         }
     }
 
-    private void alertarErro(String mensagem, Exception ex) {
-        if (telegramEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, mensagem, ex);
-        }
-    }
-
     private String mascarar(String value) {
         if (isBlank(value)) {
             return "nao-configurado";
@@ -270,18 +229,6 @@ public class WoobaSalesClient {
         } catch (IllegalArgumentException ex) {
             return "base64-invalido";
         }
-    }
-
-    private String limitar(String value) {
-        if (value == null) {
-            return "null";
-        }
-
-        String normalized = value.replace("\r", " ").replace("\n", " ").trim();
-        if (normalized.length() <= 500) {
-            return normalized;
-        }
-        return normalized.substring(0, 500) + "...";
     }
 
     private String booleano(boolean value) {

@@ -1,18 +1,20 @@
 package com.confApi.wooba.sales;
 
+import com.confApi.db.confManager.aeroporto.Aeroporto;
 import com.confApi.db.confManager.bilhete.BilheteAereo;
+import com.confApi.db.confManager.companhiaAerea.CompanhiaAerea;
 import com.confApi.db.confManager.formaPagamento.FormaPagamento;
 import com.confApi.db.confManager.notificacao.NotificacaoApi;
 import com.confApi.db.confManager.notificacao.NotificacaoConfigDTO;
 import com.confApi.db.confManager.passageiro.Passageiro;
 import com.confApi.db.confManager.recebimento.Recebimento;
 import com.confApi.db.confManager.reservaAereo.ReservaAereo;
+import com.confApi.db.confManager.trecho.Trecho;
 import com.confApi.db.confManager.usuario.Usuario;
+import com.confApi.db.confManager.voo.Voo;
 import com.confApi.endPoints.recebimento.RecebimentoApi;
 import com.confApi.endPoints.reservaAereo.ReservaAereoApi;
-import com.confApi.util.TelegramErrorAlert;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -42,10 +44,10 @@ public class WoobaAirReservationSyncService {
     private final NotificacaoApi notificacaoApi;
 
     @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
+    private WoobaImportacaoAlertas alertas;
 
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled = true;
+    @Autowired
+    private WoobaClienteImportacao importacaoClientes = new WoobaClienteImportacao(false);
 
     public WoobaAirReservationSyncService(ReservaAereoApi reservaAereoApi,
                                           RecebimentoApi recebimentoApi,
@@ -58,20 +60,18 @@ public class WoobaAirReservationSyncService {
     public synchronized WoobaAirReservationSyncResult sincronizar(ReservaAereo reservaWooba) {
         String motivoIgnorar = motivoIgnorar(reservaWooba);
         if (motivoIgnorar != null) {
-            alertarErro("Reserva Wooba ignorada. Localizador: "
-                    + safeLocalizador(reservaWooba) + ". Motivo: " + motivoIgnorar);
             return WoobaAirReservationSyncResult.ignored(motivoIgnorar, reservaWooba);
         }
 
         normalizarDatasObrigatorias(reservaWooba);
 
-        String motivoValidacao = validarReserva(reservaWooba);
-        if (motivoValidacao != null) {
-            LOG.log(Level.WARNING, "Reserva Wooba nao sincronizada: {0}", motivoValidacao);
-            alertarErro("Reserva Wooba nao sincronizada. Localizador: "
-                    + safeLocalizador(reservaWooba) + ". Motivo: " + motivoValidacao);
-            return WoobaAirReservationSyncResult.ignored(motivoValidacao, reservaWooba);
+        WoobaAirReservationSyncResult ignorada = validarReserva(reservaWooba);
+        if (ignorada != null) {
+            LOG.log(Level.WARNING, "Reserva Wooba nao sincronizada: {0}", ignorada.getReason());
+            return ignorada;
         }
+
+        WoobaClienteImportacao.validarCliente(reservaWooba);
 
         reservaWooba.setLocalizador(reservaWooba.getLocalizador().trim().toUpperCase(Locale.ROOT));
 
@@ -87,6 +87,8 @@ public class WoobaAirReservationSyncService {
         boolean novaReserva = reservaDb == null || reservaDb.getCodgReservaAereo() == null;
 
         if (novaReserva) {
+            WoobaAirReservationMapper.validarValoresParaGravacao(reservaWooba);
+            validarItinerarioParaCriacao(reservaWooba);
             ReservaAereo payloadCriacao = prepararReservaParaCriacao(reservaWooba);
             reservaDb = reservaAereoApi.criar(payloadCriacao);
             validarReservaExistente(reservaDb, reservaWooba);
@@ -100,6 +102,9 @@ public class WoobaAirReservationSyncService {
             }
         } else {
             validarReservaExistente(reservaDb, reservaWooba);
+            if (reservaWooba.getClienteWooba() != null) {
+                reservaDb = vincularCliente(reservaDb, reservaWooba);
+            }
             result = WoobaAirReservationSyncResult.processed(reservaDb);
         }
 
@@ -135,6 +140,24 @@ public class WoobaAirReservationSyncService {
         return result;
     }
 
+    private ReservaAereo vincularCliente(ReservaAereo existente, ReservaAereo entrada) {
+        ReservaAereo vinculo = new ReservaAereo();
+        vinculo.setCodgReservaAereo(existente.getCodgReservaAereo());
+        vinculo.setFonte(entrada.getFonte());
+        vinculo.setLocalizador(entrada.getLocalizador());
+        vinculo.setCodgCompanhiaAerea(entrada.getCodgCompanhiaAerea());
+        vinculo.setCodgAgencia(entrada.getCodgAgencia());
+        vinculo.setCodgUsuarioCriacao(entrada.getCodgUsuarioCriacao());
+        vinculo.setRegraReserva(entrada.getRegraReserva());
+        vinculo.setClienteWooba(entrada.getClienteWooba());
+        ReservaAereo confirmada = reservaAereoApi.criar(vinculo);
+        validarReservaExistente(confirmada, entrada);
+        if (!Objects.equals(confirmada.getCodgReservaAereo(), existente.getCodgReservaAereo())) {
+            throw new IllegalStateException("Manager retornou outra reserva ao vincular o cliente.");
+        }
+        return confirmada;
+    }
+
     private void validarReservaExistente(ReservaAereo existente, ReservaAereo entrada) {
         if (existente == null || existente.getCodgReservaAereo() == null || existente.getCodgReservaAereo() <= 0) {
             throw new IllegalStateException("Manager nao confirmou o ID da reserva Wooba.");
@@ -162,10 +185,9 @@ public class WoobaAirReservationSyncService {
     }
 
     private String identificadorAir(String regra) {
-        String air = regraValue(regra, "WoobaAirUniqueId");
-        if (!isBlank(air)) return air;
         String unique = regraValue(regra, "WoobaUniqueId");
-        return !isBlank(unique) && unique.toUpperCase(Locale.ROOT).startsWith("AIR-") ? unique : null;
+        if (!isBlank(unique) && unique.toUpperCase(Locale.ROOT).startsWith("AIR-")) return unique;
+        return regraValue(regra, "WoobaAirUniqueId");
     }
 
     private String motivoIgnorar(ReservaAereo reserva) {
@@ -173,35 +195,84 @@ public class WoobaAirReservationSyncService {
             return null;
         }
 
-        String customer = regraValue(reserva.getRegraReserva(), "WoobaCustomer");
-        if ("true".equalsIgnoreCase(defaultString(customer))) {
-            String customerId = regraValue(reserva.getRegraReserva(), "WoobaCustomerId");
-            String customerName = regraValue(reserva.getRegraReserva(), "WoobaCustomerName");
-            return "Context.Customer informado pela Wooba. Reserva ignorada para nao gravar no banco."
-                    + (!isBlank(customerId) ? " CustomerId: " + customerId + "." : "")
-                    + (!isBlank(customerName) ? " CustomerName: " + customerName + "." : "");
+        if (reserva.getClienteWooba() != null) {
+            return importacaoClientes.permite(reserva) ? null : "Importação de clientes da ApiSales desabilitada.";
+        }
+        if ("true".equalsIgnoreCase(regraValue(reserva.getRegraReserva(), "WoobaCustomer"))) {
+            return "Context.Customer informado sem identificação estruturada.";
         }
 
         return null;
     }
 
-    private String validarReserva(ReservaAereo reserva) {
+    private WoobaAirReservationSyncResult validarReserva(ReservaAereo reserva) {
         if (reserva == null) {
-            return "Reserva aerea nao informada.";
+            return ignorarCampoAusente(null, "Reserva aerea nao informada.", "reserva aérea");
         }
         if (isBlank(reserva.getLocalizador())) {
-            return "Reserva aerea sem localizador.";
+            return ignorarCampoAusente(reserva, "Reserva aerea sem localizador.", "localizador");
         }
         if (reserva.getCodgCompanhiaAerea() == null || reserva.getCodgCompanhiaAerea().getCodgCompanhiaAerea() == null) {
-            return "Companhia aerea nao localizada no Manager para aplicar localizador + cia.";
+            return ignorarCampoAusente(reserva, "Companhia aerea nao localizada no Manager para aplicar localizador + cia.",
+                    campoCompanhia(reserva.getCodgCompanhiaAerea(), "da reserva"));
         }
         if (reserva.getCodgAgencia() == null || reserva.getCodgAgencia().getCodgAgencia() == null) {
-            return "Agencia nao localizada no Manager.";
+            Integer idWooba = reserva.getCodgAgencia() == null ? null : reserva.getCodgAgencia().getIdWoobaAgencia();
+            return ignorarCampoAusente(reserva, "Agencia nao localizada no Manager.",
+                    idWooba == null ? "agência (Agency.Id)" : "cadastro da agência Wooba " + idWooba);
         }
         if (reserva.getCodgUsuarioCriacao() == null || reserva.getCodgUsuarioCriacao().getCodgUsuario() == null) {
-            return "Usuario nao localizado no Manager.";
+            Usuario usuario = reserva.getCodgUsuarioCriacao();
+            return ignorarCampoAusente(reserva, "Usuario nao localizado no Manager.",
+                    usuario == null || isBlank(usuario.getLoginUsuario())
+                    ? "usuário (User.Username)" : "cadastro do usuário no Manager");
         }
         return null;
+    }
+
+    private WoobaAirReservationSyncResult ignorarCampoAusente(ReservaAereo reserva, String motivo, String campo) {
+        WoobaAirReservationSyncResult resultado = WoobaAirReservationSyncResult.ignored(motivo, reserva);
+        avisarCampoAusente(resultado, reserva == null ? null : reserva.getLocalizador(), campo);
+        return resultado;
+    }
+
+    private void validarItinerarioParaCriacao(ReservaAereo reserva) {
+        String localizador = reserva.getLocalizador();
+        for (Trecho trecho : safeList(reserva.getTrechos())) {
+            exigirCompanhia(localizador, trecho.getCodgCompanhiaAerea(), "do trecho");
+            exigirAeroporto(localizador, trecho.getCodgAeroportoOrigem(), "de origem");
+            exigirAeroporto(localizador, trecho.getCodgAeroportoDestino(), "de destino");
+            for (Voo voo : safeList(trecho.getVoos())) {
+                exigirCompanhia(localizador, voo.getCodgCompanhiaAerea(), "do voo");
+                if (voo.getCodgCompanhiaAereaOperada() != null) {
+                    exigirCompanhia(localizador, voo.getCodgCompanhiaAereaOperada(), "operadora");
+                }
+                if (voo.getCodgCompanhiaAereaCodeShare() != null) {
+                    exigirCompanhia(localizador, voo.getCodgCompanhiaAereaCodeShare(), "codeshare");
+                }
+                exigirAeroporto(localizador, voo.getCodgAeroportoOrigem(), "de origem");
+                exigirAeroporto(localizador, voo.getCodgAeroportoDestino(), "de destino");
+            }
+        }
+    }
+
+    private void exigirCompanhia(String localizador, CompanhiaAerea companhia, String referencia) {
+        if (companhia == null || isBlank(companhia.getIataCia()) || companhia.getCodgCompanhiaAerea() == null) {
+            throw new WoobaCampoAusenteException(localizador, campoCompanhia(companhia, referencia));
+        }
+    }
+
+    private String campoCompanhia(CompanhiaAerea companhia, String referencia) {
+        return companhia == null || isBlank(companhia.getIataCia())
+                ? "IATA da companhia " + referencia : "cadastro da companhia " + companhia.getIataCia();
+    }
+
+    private void exigirAeroporto(String localizador, Aeroporto aeroporto, String referencia) {
+        String iata = aeroporto == null ? null : aeroporto.getIataAeroporto();
+        if (isBlank(iata) || aeroporto.getCodgAeroporto() == null) {
+            throw new WoobaCampoAusenteException(localizador, isBlank(iata)
+                    ? "IATA do aeroporto " + referencia : "cadastro do aeroporto " + iata);
+        }
     }
 
     private void normalizarDatasObrigatorias(ReservaAereo reserva) {
@@ -288,8 +359,7 @@ public class WoobaAirReservationSyncService {
             if (passageiroDb == null || passageiroDb.getCodgPassageiro() <= 0) {
                 LOG.log(Level.WARNING, "Passageiro nao localizado para sincronizar bilhete. Localizador: {0}, chavePax: {1}",
                         new Object[]{reservaDb.getLocalizador(), entry.getKey()});
-                alertarErro("Passageiro nao localizado para sincronizar bilhete. Localizador: "
-                        + reservaDb.getLocalizador() + ", chavePax: " + entry.getKey());
+                avisarCampoAusente(result, reservaDb.getLocalizador(), "passageiro do bilhete no Manager");
                 continue;
             }
 
@@ -399,10 +469,10 @@ public class WoobaAirReservationSyncService {
         List<Recebimento> enviadosSemId = new ArrayList<>();
         for (Recebimento recebimentoWooba : recebimentosWooba) {
             if (!recebimentoValidoParaPersistir(recebimentoWooba)) {
-                LOG.log(Level.WARNING, "Recebimento Wooba ignorado por falta de forma de pagamento resolvida. Localizador: {0}",
-                        reservaDb.getLocalizador());
-                alertarErro("Recebimento Wooba ignorado por falta de forma de pagamento resolvida. Localizador: "
-                        + reservaDb.getLocalizador());
+                String campo = campoRecebimento(recebimentoWooba);
+                LOG.log(Level.WARNING, "Recebimento Wooba ignorado. Localizador: {0}. Campo ausente: {1}",
+                        new Object[]{reservaDb.getLocalizador(), campo});
+                avisarCampoAusente(result, reservaDb.getLocalizador(), campo);
                 continue;
             }
 
@@ -437,6 +507,15 @@ public class WoobaAirReservationSyncService {
 
         result.setPagamentosGravados(gravados);
         result.setPagamentosAtualizados(atualizados);
+    }
+
+    private String campoRecebimento(Recebimento recebimento) {
+        if (recebimento == null || recebimento.getValrRecebimento() == null) {
+            return "valor do recebimento";
+        }
+        FormaPagamento forma = recebimento.getCodgFormaPagto();
+        return forma == null || isBlank(forma.getNomeFormaPagto())
+                ? "forma de pagamento" : "cadastro da forma de pagamento " + forma.getNomeFormaPagto();
     }
 
     private List<Recebimento> consultarRecebimentosPersistidos(ReservaAereo reservaDb) {
@@ -745,13 +824,10 @@ public class WoobaAirReservationSyncService {
         return value == null || value.trim().isEmpty();
     }
 
-    private String safeLocalizador(ReservaAereo reserva) {
-        return reserva == null ? null : reserva.getLocalizador();
-    }
-
-    private void alertarErro(String mensagem) {
-        if (telegramEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, mensagem);
+    private void avisarCampoAusente(WoobaAirReservationSyncResult resultado, String localizador, String campo) {
+        resultado.registrarCampoAusente(localizador, campo);
+        if (alertas != null) {
+            alertas.campoAusente(localizador, campo);
         }
     }
 }

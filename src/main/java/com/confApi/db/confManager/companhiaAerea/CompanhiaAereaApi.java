@@ -3,8 +3,6 @@ package com.confApi.db.confManager.companhiaAerea;
 import com.confApi.confApp.ConfAppResp;
 import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
-import com.confApi.util.TelegramErrorAlert;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -12,25 +10,19 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 @Service
 public class CompanhiaAereaApi {
 
-    private static final Logger LOG = Logger.getLogger(CompanhiaAereaApi.class.getName());
-
     private final RestTemplate restTemplate;
     private final ConfAppService confAppService;
-
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
 
     public CompanhiaAereaApi(RestTemplate restTemplate, ConfAppService confAppService) {
         this.restTemplate = restTemplate;
@@ -68,17 +60,9 @@ public class CompanhiaAereaApi {
             return companhias.stream()
                     .filter(cia -> normalizedIata.equalsIgnoreCase(cia.getIataCia()))
                     .findFirst()
-                    .orElse(companhias.get(0));
-        } catch (Exception e) {
-            LOG.log(Level.WARNING, "Nao foi possivel consultar companhia aerea por IATA: " + normalizedIata, e);
-            alertarErro("Nao foi possivel consultar companhia aerea por IATA " + normalizedIata, e);
+                    .orElse(null);
+        } catch (HttpClientErrorException.NotFound ex) {
             return null;
-        }
-    }
-
-    private void alertarErro(String mensagem, Exception e) {
-        if (telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, mensagem, e);
         }
     }
 

@@ -10,6 +10,7 @@ import com.confApi.wooba.sales.dto.WoobaSalesDetailsResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -31,6 +32,9 @@ public class WoobaManualImportService {
     private final WoobaAirReservationSyncService sync;
     private final WoobaIssuedAirReservationImportService issued;
     private final ReservaAereoApi reservas;
+
+    @Autowired
+    private WoobaClienteImportacao importacaoClientes = new WoobaClienteImportacao(false);
 
     public WoobaManualImportService(WoobaSalesClient client, WoobaSalesProperties properties,
             WoobaAirReservationMapper mapper, WoobaAirReservationManagerResolver resolver,
@@ -89,9 +93,10 @@ public class WoobaManualImportService {
             if (!WoobaAirlineCodeNormalizer.sameIata(airline, expected.getCodgCompanhiaAerea().getIataCia())) {
                 throw conflict("A companhia mudou durante a consulta. Confira a reserva antes de importar.");
             }
-            if (details.getTransaction().path("Context").hasNonNull("Customer")) {
-                throw conflict("Reserva com Context.Customer preenchido nao pode ser importada.");
+            if (!importacaoClientes.permite(expected)) {
+                throw conflict("Importação de clientes da ApiSales desabilitada.");
             }
+            WoobaClienteImportacao.validarCliente(expected);
             int state = details.getTransaction().path("Header").path("TransactionState").asInt();
             if (state != 2 && state != 4) throw conflict("Somente reservas Reservadas ou Emitidas podem ser importadas por esta operacao.");
             if (lista(expected.getPassageiros()).isEmpty()) throw conflict("Wooba retornou uma reserva sem passageiros.");

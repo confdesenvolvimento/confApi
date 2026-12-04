@@ -1,6 +1,5 @@
 package com.confApi.wooba.sales;
 
-import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.dto.WoobaManualImportRequest;
 import com.confApi.wooba.sales.dto.WoobaManualImportResponse;
 import com.confApi.wooba.sales.dto.WoobaManualImportUsuarioRequest;
@@ -21,19 +20,16 @@ import java.util.logging.Logger;
 public class WoobaManualImportController {
     private static final Logger LOG = Logger.getLogger(WoobaManualImportController.class.getName());
     private final WoobaManualImportService service;
-    private final TelegramErrorAlert telegram;
+    private final WoobaImportacaoAlertas importacaoAlertas;
     private final boolean enabled;
-    private final boolean telegramEnabled;
     private final String clientLogin;
 
-    public WoobaManualImportController(WoobaManualImportService service, TelegramErrorAlert telegram,
+    public WoobaManualImportController(WoobaManualImportService service, WoobaImportacaoAlertas importacaoAlertas,
             @Value("${wooba.importacao-manual.enabled:true}") boolean enabled,
-            @Value("${wooba.telegram.enabled:true}") boolean telegramEnabled,
             @Value("${wooba.importacao-manual.cliente-login:api.confplus}") String clientLogin) {
         this.service = service;
-        this.telegram = telegram;
+        this.importacaoAlertas = importacaoAlertas;
         this.enabled = enabled;
-        this.telegramEnabled = telegramEnabled;
         this.clientLogin = clientLogin;
     }
 
@@ -55,7 +51,7 @@ public class WoobaManualImportController {
         } catch (Exception ex) {
             String message = "Falha na importacao manual Wooba: " + ex.getClass().getSimpleName();
             LOG.warning(message);
-            if (telegramEnabled && telegram != null) telegram.enviar(this, message);
+            importacaoAlertas.erroSemDetalhes(this, request == null ? null : request.localizador(), message, ex);
             return erro(HttpStatus.BAD_GATEWAY, "Nao foi possivel confirmar a importacao. Confira a reserva antes de tentar novamente.");
         }
     }

@@ -4,6 +4,8 @@ import com.confApi.db.confManager.reservaAereo.ReservaAereo;
 import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.WoobaAirReservationSyncResult;
 import com.confApi.wooba.sales.WoobaAirReservationService;
+import com.confApi.wooba.sales.WoobaCampoAusenteException;
+import com.confApi.wooba.sales.WoobaImportacaoAlertas;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -26,6 +28,9 @@ public class WoobaWebhookService {
 
     @Autowired(required = false)
     private TelegramErrorAlert telegramErrorAlert;
+
+    @Autowired
+    private WoobaImportacaoAlertas importacaoAlertas;
 
     @Value("${wooba.webhook.trace.enabled:false}")
     private boolean traceEnabled;
@@ -71,8 +76,10 @@ public class WoobaWebhookService {
                     "Webhook Wooba recebido com tipo de transacao desconhecido. Payload: {0}",
                     request
             );
-            alertarErro("Webhook Wooba recebido com tipo de transacao desconhecido. UniqueId: "
-                    + request.getUniqueId() + ", TransactionType: " + request.getTransactionType());
+            if (importacaoAlertas != null) {
+                importacaoAlertas.aviso(this, request.getLocator(), "Tipo de transacao Wooba nao mapeado ("
+                        + request.getTransactionType() + ").");
+            }
             alertarEvento("Webhook Wooba ignorado por tipo desconhecido. " + request.resumo());
             return WoobaWebhookResponse.ignored(request, "Tipo de transacao Wooba nao mapeado.");
         }
@@ -90,19 +97,19 @@ public class WoobaWebhookService {
 
     private void validarPayload(WoobaWebhookRequest request) {
         if (request == null) {
-            throw new IllegalArgumentException("Payload do webhook Wooba nao informado.");
+            throw new WoobaCampoAusenteException(null, "Payload");
         }
 
         if (isBlank(request.getApi())) {
-            throw new IllegalArgumentException("Campo Api do webhook Wooba nao informado.");
+            throw new WoobaCampoAusenteException(request.getLocator(), "Api");
         }
 
         if (request.getTransactionType() == null) {
-            throw new IllegalArgumentException("Campo TransactionType do webhook Wooba nao informado.");
+            throw new WoobaCampoAusenteException(request.getLocator(), "TransactionType");
         }
 
         if (isBlank(request.getUniqueId())) {
-            throw new IllegalArgumentException("Campo UniqueId do webhook Wooba nao informado.");
+            throw new WoobaCampoAusenteException(request.getLocator(), "UniqueId");
         }
     }
 
@@ -180,12 +187,6 @@ public class WoobaWebhookService {
 
     private boolean isBlank(String value) {
         return value == null || value.trim().isEmpty();
-    }
-
-    private void alertarErro(String mensagem) {
-        if (telegramEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, mensagem);
-        }
     }
 
     private void alertarEvento(String mensagem) {

@@ -48,6 +48,9 @@ public class WoobaReservedAirReservationPollingService {
     @Autowired(required = false)
     private TelegramErrorAlert telegramErrorAlert;
 
+    @Autowired
+    private WoobaImportacaoAlertas importacaoAlertas;
+
     @Value("${wooba.telegram.enabled:true}")
     private boolean telegramEnabled = true;
 
@@ -85,6 +88,11 @@ public class WoobaReservedAirReservationPollingService {
 
         try {
             return executarConsulta();
+        } catch (RuntimeException ex) {
+            String contexto = "Falha no polling Wooba de reservas aereas reservadas.";
+            LOG.log(Level.WARNING, contexto, ex);
+            if (importacaoAlertas != null) importacaoAlertas.erro(this, null, contexto, ex);
+            throw ex;
         } finally {
             running.set(false);
         }
@@ -118,10 +126,12 @@ public class WoobaReservedAirReservationPollingService {
                 continue;
             }
 
+            String localizador = text(transacao, "Locator");
             String uniqueId = uniqueId(transacao);
             if (isBlank(uniqueId)) {
                 result.incrementarErros(null);
-                alertarErro("Polling Wooba reservadas encontrou transacao sem UniqueId: " + transacao, null);
+                LOG.log(Level.WARNING, "Polling Wooba reservadas encontrou transacao sem UniqueId. Localizador: {0}", localizador);
+                if (importacaoAlertas != null) importacaoAlertas.campoAusente(localizador, "UniqueId");
                 continue;
             }
 
@@ -137,8 +147,9 @@ public class WoobaReservedAirReservationPollingService {
                 processadosRecentemente.put(cacheKey, agora);
             } catch (Exception ex) {
                 result.incrementarErros(uniqueId);
-                alertarErro("Erro ao processar reserva aerea reservada no polling Wooba. UniqueId="
-                        + uniqueId + ", Locator=" + safe(text(transacao, "Locator")), ex);
+                String contexto = "Erro ao processar reserva aerea reservada no polling Wooba.";
+                LOG.log(Level.WARNING, contexto + " Localizador=" + localizador + ", UniqueId=" + uniqueId, ex);
+                if (importacaoAlertas != null) importacaoAlertas.erro(this, localizador, contexto, ex);
             }
         }
 
@@ -232,7 +243,8 @@ public class WoobaReservedAirReservationPollingService {
 
     private boolean pareceTransacao(JsonNode item) {
         return item != null && item.isObject()
-                && (item.hasNonNull("UniqueId") || item.hasNonNull("TransactionUniqueId"))
+                && (item.hasNonNull("UniqueId") || item.hasNonNull("TransactionUniqueId")
+                        || item.has("TransactionState") || item.has("TransactionStateDescription"))
                 && (item.has("TransactionType") || item.has("TransactionTypeDescription"));
     }
 
@@ -311,21 +323,6 @@ public class WoobaReservedAirReservationPollingService {
 
     private String defaultString(String value) {
         return value == null ? "" : value;
-    }
-
-    private String safe(String value) {
-        return value == null ? "null" : value;
-    }
-
-    private void alertarErro(String mensagem, Exception ex) {
-        if (!telegramEnabled || telegramErrorAlert == null) {
-            return;
-        }
-        if (ex == null) {
-            telegramErrorAlert.enviar(this, mensagem);
-        } else {
-            telegramErrorAlert.enviar(this, mensagem, ex);
-        }
     }
 
     private void rastrear(String mensagem) {

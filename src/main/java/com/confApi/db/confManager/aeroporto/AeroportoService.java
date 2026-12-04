@@ -172,20 +172,8 @@ public class AeroportoService {
         return iata == null ? "" : iata.trim().toUpperCase(Locale.ROOT);
     }
     public Aeroporto findAeroportoByIata(String iata) {
-
-        String url = UrlConfig.URL_CONFIANCA_MANAGER + "aeroporto"+"/iata/" + iata;
-
         try {
-            ResponseEntity<Aeroporto> response =
-                    restTemplate.exchange(
-                            url,
-                            HttpMethod.GET,
-                            new HttpEntity<>(defaultHeaders()),
-                            Aeroporto.class
-                    );
-
-            return response.getBody();
-
+            return consultarAeroportoPorIata(iata, defaultHeaders());
         } catch (HttpClientErrorException.NotFound e) {
             // 404 vindo do controller
             LOG.log(Level.WARNING, "Aeroporto não encontrado para IATA: " + iata);
@@ -198,6 +186,21 @@ public class AeroportoService {
         }
     }
 
+    public Aeroporto findAeroportoByIataParaImportacao(String iata) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(confAppService.token().getToken());
+        try {
+            return consultarAeroportoPorIata(iata, headers);
+        } catch (HttpClientErrorException.NotFound ex) {
+            return null;
+        }
+    }
+
+    private Aeroporto consultarAeroportoPorIata(String iata, HttpHeaders headers) {
+        String url = UrlConfig.URL_CONFIANCA_MANAGER + "aeroporto/iata/{iata}";
+        return restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), Aeroporto.class, iata).getBody();
+    }
 
     private HttpHeaders defaultHeaders() {
         HttpHeaders headers = new HttpHeaders();

@@ -19,6 +19,7 @@ public class WoobaAirReservationSyncResult {
     private List<String> bilhetesAtualizados = new ArrayList<>();
     private int pagamentosGravados;
     private int pagamentosAtualizados;
+    private WoobaCampoAusenteException campoAusente;
 
     public static WoobaAirReservationSyncResult ignored(String reason, ReservaAereo reserva) {
         WoobaAirReservationSyncResult result = new WoobaAirReservationSyncResult();
@@ -33,6 +34,16 @@ public class WoobaAirReservationSyncResult {
         result.setAction("PROCESSED");
         result.setReserva(reserva);
         return result;
+    }
+
+    void registrarCampoAusente(String localizador, String campo) {
+        if (campoAusente == null) {
+            campoAusente = new WoobaCampoAusenteException(localizador, campo);
+        }
+    }
+
+    WoobaCampoAusenteException causaCampoAusente() {
+        return campoAusente;
     }
 
     public String getAction() {

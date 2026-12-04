@@ -11,6 +11,8 @@ import com.confApi.hub.aereo.PesquisaRequestAereoHub;
 import com.confApi.hub.aereo.PesquisaResponseHub;
 import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.WoobaAirlineCodeNormalizer;
+import com.confApi.wooba.sales.WoobaClienteContexto;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
@@ -176,10 +178,12 @@ public class ReservaAereoApi {
 
     public Integer reconciliarDivisaoWooba(Integer codgReservaOrigem, ReservaAereo destino) {
         ConfAppResp token = confAppService.token();
+        String caminho = destino.getClienteWooba() == null
+                ? "/reservaAereo/wooba/divisoes" : "/reservaAereo/wooba/divisoes/com-cliente";
         String url = UriComponentsBuilder.fromHttpUrl(UrlConfig.URL_CONFIANCA_MANAGER)
-                .path("/reservaAereo/wooba/divisoes").toUriString();
+                .path(caminho).toUriString();
         ResponseEntity<Integer> response = restTemplate.exchange(url, HttpMethod.POST,
-                new HttpEntity<>(Map.of("codgReservaOrigem", codgReservaOrigem, "destino", destino),
+                new HttpEntity<>(Map.of("codgReservaOrigem", codgReservaOrigem, "destino", payloadCriacao(destino)),
                         defaultHeaders(token.getToken())), Integer.class);
         if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null || response.getBody() <= 0) {
             throw new IllegalStateException("Manager nao confirmou a divisao para " + destino.getLocalizador());
@@ -245,29 +249,43 @@ public class ReservaAereoApi {
     public ReservaAereo criar(ReservaAereo reservaAereo) {
         try {
             ConfAppResp token = confAppService.token();
+            boolean comCliente = reservaAereo != null && reservaAereo.getClienteWooba() != null;
+            String caminho = comCliente ? "/reservaAereo/wooba/com-cliente" : "/reservaAereo";
             String url = UriComponentsBuilder
                     .fromHttpUrl(UrlConfig.URL_CONFIANCA_MANAGER)
-                    .path("/reservaAereo")
+                    .path(caminho)
                     .toUriString();
 
             ResponseEntity<ReservaAereo> response = restTemplate.exchange(
                     url,
                     HttpMethod.POST,
-                    new HttpEntity<>(reservaAereo, defaultHeaders(token.getToken())),
+                    new HttpEntity<>(payloadCriacao(reservaAereo), defaultHeaders(token.getToken())),
                     ReservaAereo.class
             );
-            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null
-                    || response.getBody().getCodgReservaAereo() == null
-                    || response.getBody().getCodgReservaAereo() <= 0) {
+            ReservaAereo gravada = response.getBody();
+            if (!response.getStatusCode().is2xxSuccessful() || gravada == null
+                    || gravada.getCodgReservaAereo() == null || gravada.getCodgReservaAereo() <= 0) {
                 throw new IllegalStateException("Manager nao confirmou a criacao da reserva aerea.");
             }
-            return response.getBody();
+            Integer idEsperado = comCliente ? reservaAereo.getCodgReservaAereo() : null;
+            if (idEsperado != null && idEsperado > 0 && !idEsperado.equals(gravada.getCodgReservaAereo())) {
+                throw new IllegalStateException("Manager retornou outra reserva ao confirmar o vinculo do cliente Wooba.");
+            }
+            return gravada;
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "Erro ao criar reserva aerea no Manager. Localizador: " + safeLocalizador(reservaAereo), e);
-            alertarErro("POST /reservaAereo no Manager. " + contextoReserva(reservaAereo), e);
+            LOG.log(Level.SEVERE, "Erro ao gravar reserva no Manager. " + contextoReserva(reservaAereo), e);
             throw e;
         }
     }
+
+    private Object payloadCriacao(ReservaAereo reserva) {
+        if (reserva == null || reserva.getClienteWooba() == null) {
+            return reserva;
+        }
+        return new ReservaWoobaPayload(reserva, reserva.getClienteWooba());
+    }
+
+    private record ReservaWoobaPayload(@JsonUnwrapped ReservaAereo reserva, WoobaClienteContexto clienteWooba) { }
 
     public void atualizar(Integer codgReservaAereo, ReservaAereo reservaAereo) {
         try {
@@ -286,7 +304,6 @@ public class ReservaAereoApi {
             );
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "Erro ao atualizar reserva aerea no Manager. Id: " + codgReservaAereo, e);
-            alertarErro("Erro ao atualizar reserva aerea no Manager. Id " + codgReservaAereo, e);
             throw e;
         }
     }
@@ -340,7 +357,6 @@ public class ReservaAereoApi {
             );
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "Erro ao atualizar status da reserva aerea no Manager. Id: " + codgReservaAereo, e);
-            alertarErro("Erro ao atualizar status da reserva aerea no Manager. Id " + codgReservaAereo, e);
             throw e;
         }
     }
@@ -444,10 +460,6 @@ public class ReservaAereoApi {
                 + "; usuario=" + (reserva.getCodgUsuarioCriacao() == null ? null : reserva.getCodgUsuarioCriacao().getCodgUsuario())
                 + "; sistema=" + (reserva.getCodgSistema() == null ? null : reserva.getCodgSistema().getCodgSistema())
                 + "; companhia=" + (reserva.getCodgCompanhiaAerea() == null ? null : reserva.getCodgCompanhiaAerea().getIataCia());
-    }
-
-    private String safeLocalizador(ReservaAereo reservaAereo) {
-        return reservaAereo == null ? null : reservaAereo.getLocalizador();
     }
 
     private String defaultString(String value) {

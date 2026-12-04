@@ -1,6 +1,5 @@
 package com.confApi.wooba.sales;
 
-import com.confApi.util.TelegramErrorAlert;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -39,10 +38,8 @@ public class WoobaIssuedSalesPollingService {
         return thread;
     });
 
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled;
+    @Autowired
+    private WoobaImportacaoAlertas importacaoAlertas;
     @Value("${wooba.webhook.log.enabled:false}")
     private boolean logEnabled;
 
@@ -92,7 +89,7 @@ public class WoobaIssuedSalesPollingService {
             });
         } catch (RuntimeException ex) {
             scheduled.set(false);
-            alert("Nao foi possivel agendar polling Wooba. Tipo=" + type, ex);
+            alert(null, "Nao foi possivel agendar polling Wooba. Tipo=" + type, ex);
         }
     }
 
@@ -128,7 +125,7 @@ public class WoobaIssuedSalesPollingService {
                 stream.setQueriedThrough(to.toString());
                 store.save(state);
             } catch (RuntimeException ex) {
-                alert("Falha na consulta Wooba de emitidas. Tipo=" + type, ex);
+                alert(null, "Falha na consulta Wooba de emitidas. Tipo=" + type, ex);
             }
 
             int attempts = 0;
@@ -147,7 +144,7 @@ public class WoobaIssuedSalesPollingService {
                     pending.setLastError(ex.getClass().getSimpleName());
                     stream.getPending().remove(entry.getKey());
                     stream.getPending().put(entry.getKey(), pending);
-                    alert("Importacao Wooba emitida pendente. UniqueId=" + pending.getUniqueId()
+                    alert(pending.getLocator(), "Importacao Wooba emitida pendente. UniqueId=" + pending.getUniqueId()
                             + ", Locator=" + pending.getLocator(), ex);
                 }
                 store.save(state);
@@ -157,7 +154,7 @@ public class WoobaIssuedSalesPollingService {
                         new Object[]{type, stream.getPending().size()});
             }
         } catch (Exception ex) {
-            alert("Falha no polling Wooba de emitidas. Tipo=" + type, ex);
+            alert(null, "Falha no polling Wooba de emitidas. Tipo=" + type, ex);
         }
     }
 
@@ -175,11 +172,15 @@ public class WoobaIssuedSalesPollingService {
                 continue;
             }
             String uniqueId = WoobaSalesListTransactions.uniqueId(item);
-            if (uniqueId.isBlank() || item.path("LastUpdate").asText("").isBlank()) {
-                throw new IllegalStateException("Transacao Wooba emitida sem UniqueId ou LastUpdate.");
+            String localizador = item.path("Locator").asText("");
+            String lastUpdate = item.path("LastUpdate").asText("");
+            if (uniqueId.isBlank()) {
+                throw new WoobaCampoAusenteException(localizador, "UniqueId");
             }
-            WoobaIssuedPollingStore.Pending pending = new WoobaIssuedPollingStore.Pending(uniqueId,
-                    item.path("Locator").asText(""), item.path("LastUpdate").asText());
+            if (lastUpdate.isBlank()) {
+                throw new WoobaCampoAusenteException(localizador, "LastUpdate");
+            }
+            WoobaIssuedPollingStore.Pending pending = new WoobaIssuedPollingStore.Pending(uniqueId, localizador, lastUpdate);
             if (!stream.getCompleted().containsKey(pending.key())) {
                 stream.getPending().putIfAbsent(pending.key(), pending);
             }
@@ -202,10 +203,10 @@ public class WoobaIssuedSalesPollingService {
         return sales.getOffset() == null ? ZoneOffset.of("-03:00") : ZoneOffset.of(sales.getOffset());
     }
 
-    private void alert(String message, Exception ex) {
+    private void alert(String localizador, String message, Exception ex) {
         LOG.log(Level.WARNING, message + ": " + ex.getMessage());
-        if (telegramEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, message, ex);
+        if (importacaoAlertas != null) {
+            importacaoAlertas.erro(this, localizador, message, ex);
         }
     }
 }

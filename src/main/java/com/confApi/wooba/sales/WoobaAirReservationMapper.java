@@ -15,6 +15,7 @@ import com.confApi.db.confManager.usuario.Usuario;
 import com.confApi.db.confManager.voo.Voo;
 import com.confApi.wooba.sales.dto.WoobaSalesDetailsResponse;
 import com.confApi.wooba.webhook.WoobaWebhookRequest;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.stereotype.Component;
 
@@ -28,9 +29,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Predicate;
 
 @Component
 public class WoobaAirReservationMapper {
@@ -63,7 +64,7 @@ public class WoobaAirReservationMapper {
         Date lastUpdate = parseDate(text(header, "LastUpdate"));
         Date issueDate = parseDate(text(airDetail, "IssueDate"));
 
-        ReservaAereo reserva = new ReservaAereo();
+        ReservaAereoMapeada reserva = new ReservaAereoMapeada();
         reserva.setLocalizador(firstNonBlank(text(header, "Locator"), webhook != null ? webhook.getLocator() : null));
         JsonNode providerContext = productDetail.path("Provider").path("Context");
         reserva.setIata(firstNonBlank(text(providerContext, "Iata")));
@@ -91,19 +92,44 @@ public class WoobaAirReservationMapper {
             reserva.setDescMotivoCancelamento(statusDescription);
         }
 
-        reserva.setRegraReserva(buildRegraReserva(header, context, airDetail, transaction.path("Links")));
+        reserva.setClienteWooba(mapClienteWooba(context.path("Customer")));
+        reserva.setRegraReserva(buildRegraReserva(header, reserva.getClienteWooba() != null, airDetail,
+                transaction.path("Links")));
         reserva.setFonte(2);
         reserva.setCodgSistema(new Sistema(2));
         CompanhiaAerea companhiaReserva = mapCompanhiaAerea(airDetail);
         reserva.setCodgCompanhiaAerea(companhiaReserva);
         reserva.setCodgAgencia(mapAgencia(context.path("Agency")));
         reserva.setCodgUsuarioCriacao(mapUsuario(transaction.path("User")));
-        reserva.setPassageiros(mapPassageiros(airDetail, header, issueDate, lastUpdate, woobaStatus, statusDescription));
+        reserva.setPassageiros(mapPassageiros(airDetail, header, issueDate, lastUpdate, woobaStatus, statusDescription, reserva));
         reserva.setTrechos(mapTrechos(airDetail.path("Flights"), woobaStatus, statusDescription, companhiaReserva));
         reserva.setRecebimentos(mapRecebimentos(transaction.path("Payments"), isCanceled(woobaStatus, statusDescription), paymentScope(header)));
-        reserva.setValorTotalReserva(resolveValorTotal(airDetail.path("MonetaryDetail")));
+        try {
+            reserva.setValorTotalReserva(resolveValorTotal(airDetail.path("MonetaryDetail"), reserva.getLocalizador()));
+        } catch (WoobaCampoAusenteException | WoobaMoedaDivergenteException erro) {
+            reserva.registrarErroValores(erro);
+            reserva.setValorTotalReserva(null);
+        }
 
         return reserva;
+    }
+
+    // Os detalhes também são usados para conferir reservas e sincronizar bilhetes existentes.
+    static void validarValoresParaGravacao(ReservaAereo reserva) {
+        if (reserva instanceof ReservaAereoMapeada mapeada && mapeada.erroValores != null) {
+            throw mapeada.erroValores;
+        }
+    }
+
+    private static final class ReservaAereoMapeada extends ReservaAereo {
+        @JsonIgnore
+        private IllegalArgumentException erroValores;
+
+        private void registrarErroValores(IllegalArgumentException erro) {
+            if (erroValores == null) {
+                erroValores = erro;
+            }
+        }
     }
 
     private JsonNode resolveAirDetail(JsonNode productDetail) {
@@ -403,7 +429,8 @@ public class WoobaAirReservationMapper {
                                             Date issueDate,
                                             Date lastUpdate,
                                             Integer woobaStatus,
-                                            String statusDescription) {
+                                            String statusDescription,
+                                            ReservaAereoMapeada reserva) {
         List<Passageiro> passageiros = new ArrayList<>();
         JsonNode passengersNode = airDetail.path("Passengers");
         JsonNode reservationMonetaryDetail = airDetail.path("MonetaryDetail");
@@ -438,13 +465,17 @@ public class WoobaAirReservationMapper {
             passageiro.setBilhetes(mapBilhetes(passengerNode, airDetail, header, issueDate, lastUpdate, woobaStatus, statusDescription, index));
 
             JsonNode passengerMonetaryDetail = passengerNode.path("MonetaryDetail");
-            ReservaValor reservaValor = mapReservaValor(
-                    hasMonetaryInfo(passengerMonetaryDetail) ? passengerMonetaryDetail : (index == 0 ? reservationMonetaryDetail : null)
-            );
-            if (reservaValor != null) {
-                List<ReservaValor> valores = new ArrayList<>();
-                valores.add(reservaValor);
-                passageiro.setReservaValores(valores);
+            try {
+                ReservaValor reservaValor = mapReservaValor(
+                        hasMonetaryInfo(passengerMonetaryDetail) ? passengerMonetaryDetail : (index == 0 ? reservationMonetaryDetail : null),
+                        reserva.getLocalizador());
+                if (reservaValor != null) {
+                    List<ReservaValor> valores = new ArrayList<>();
+                    valores.add(reservaValor);
+                    passageiro.setReservaValores(valores);
+                }
+            } catch (WoobaCampoAusenteException | WoobaMoedaDivergenteException erro) {
+                reserva.registrarErroValores(erro);
             }
 
             passageiros.add(passageiro);
@@ -582,160 +613,160 @@ public class WoobaAirReservationMapper {
         return companhiaAerea;
     }
 
-    private ReservaValor mapReservaValor(JsonNode monetaryDetails) {
-        if (!hasMonetaryInfo(monetaryDetails)) {
+    private ReservaValor mapReservaValor(JsonNode monetaryDetails, String localizador) {
+        List<MonetaryItem> sale = monetaryItems(monetaryDetails, "Sale");
+        List<MonetaryItem> net = monetaryItems(monetaryDetails, "Net");
+        if (sale.isEmpty() && net.isEmpty()) {
             return null;
         }
 
-        JsonNode saleDetail = monetaryDetail(monetaryDetails, "Sale");
-        JsonNode netDetail = monetaryDetail(monetaryDetails, "Net");
-
+        String currency = resolveCurrency(sale.isEmpty() ? net : sale, localizador);
         ReservaValor valor = new ReservaValor();
-        valor.setMoeda(resolveCurrency(saleDetail));
-        valor.setValorTarifa(monetaryAmount(saleDetail, "FarePrice"));
-        valor.setValorTarifaNet(firstDouble(monetaryAmount(netDetail, "FarePrice"), valor.getValorTarifa()));
-        valor.setValorTaxaEmbarque(monetaryAmount(saleDetail, "Tax"));
-        valor.setValorRav(firstDouble(
-                monetaryAmount(saleDetail, "Rav"),
-                monetaryAmountByType(saleDetail, 5)
-        ));
-        valor.setValorDu(firstDouble(
-                monetaryAmountByCode(saleDetail, "DU"),
-                monetaryAmount(saleDetail, "Du"),
-                monetaryAmountByType(saleDetail, 4)
-        ));
-        valor.setValorRc(firstDouble(
-                monetaryAmountByType(saleDetail, 6),
-                monetaryAmount(saleDetail, "Fee")
-        ));
+        valor.setMoeda(currency);
+        valor.setValorTarifa(monetaryAmount(sale, currency, localizador, info -> info.describedAs("FarePrice")));
+        valor.setValorTarifaNet(firstDouble(
+                monetaryAmount(net, currency, localizador, info -> info.describedAs("FarePrice")),
+                valor.getValorTarifa()));
+        valor.setValorTaxaEmbarque(monetaryAmount(sale, currency, localizador, info -> info.describedAs("Tax")));
+        valor.setValorRav(monetaryAmount(sale, currency, localizador,
+                info -> info.describedAs("Rav"), info -> info.hasType(5)));
+        valor.setValorDu(monetaryAmount(sale, currency, localizador,
+                info -> info.hasCode("DU"), info -> info.describedAs("Du"), info -> info.hasType(4)));
+        valor.setValorRc(monetaryAmount(sale, currency, localizador,
+                info -> info.hasType(6), info -> info.describedAs("Fee")));
         valor.setValorMkp(sumDouble(
-                monetaryAmount(saleDetail, "MkpFarePrice"),
-                monetaryAmount(saleDetail, "MkpDu"),
-                monetaryAmount(saleDetail, "Markup")
+                monetaryAmount(sale, currency, localizador, info -> info.describedAs("MkpFarePrice")),
+                monetaryAmount(sale, currency, localizador, info -> info.describedAs("MkpDu")),
+                monetaryAmount(sale, currency, localizador, info -> info.describedAs("Markup"))
         ));
         valor.setValorTaxaCombustivel(0.0);
         valor.setValorAssento(0.0);
         return valor;
     }
 
-    private Double resolveValorTotal(JsonNode monetaryDetails) {
-        JsonNode saleDetail = monetaryDetail(monetaryDetails, "Sale");
-        return defaultDouble(monetaryAmount(saleDetail, "Total"));
+    private Double resolveValorTotal(JsonNode monetaryDetails, String localizador) {
+        List<MonetaryItem> totals = monetaryItems(monetaryDetails, "Sale").stream()
+                .filter(info -> info.describedAs("Total"))
+                .toList();
+        if (totals.isEmpty()) {
+            return 0.0;
+        }
+        String currency = resolveCurrency(totals, localizador);
+        return monetaryAmount(totals, currency, localizador, info -> true);
     }
 
-    private JsonNode monetaryDetail(JsonNode monetaryDetails, String detailDescription) {
+    private List<MonetaryItem> monetaryItems(JsonNode monetaryDetails, String detailDescription) {
+        List<MonetaryItem> items = new ArrayList<>();
         if (monetaryDetails == null || !monetaryDetails.isArray()) {
-            return null;
+            return items;
         }
 
         for (JsonNode detail : monetaryDetails) {
-            String description = text(detail, "MonetaryDetailTypeDescription");
-            if (detailDescription.equalsIgnoreCase(defaultString(description))) {
-                return detail;
+            JsonNode monetaryInfo = detail.path("MonetaryInfo");
+            if (!detailDescription.equalsIgnoreCase(text(detail, "MonetaryDetailTypeDescription"))
+                    || !monetaryInfo.isArray()) {
+                continue;
+            }
+            for (JsonNode info : monetaryInfo) {
+                Double amount = doubleValue(info, "Amount");
+                if (amount != null) {
+                    items.add(new MonetaryItem(
+                            text(info, "MonetaryInfoTypeDescription"),
+                            text(info, "Code"),
+                            text(info, "Description"),
+                            intValue(info, "MonetaryInfoType"),
+                            normalizeCurrency(text(info, "CurrencyCode")),
+                            amount));
+                }
             }
         }
+        return items;
+    }
 
+    private String resolveCurrency(List<MonetaryItem> items, String localizador) {
+        List<String> currencies = matchingCurrencies(items, info -> info.describedAs("Total"));
+        if (currencies.isEmpty()) {
+            currencies = matchingCurrencies(items, info -> info.describedAs("FarePrice"));
+        }
+        if (currencies.isEmpty()) {
+            currencies = matchingCurrencies(items, info -> true);
+        }
+        if (currencies.isEmpty()) {
+            throw new WoobaCampoAusenteException(localizador, "ReservaValor.moeda");
+        }
+        if (currencies.size() == 1) {
+            return currencies.get(0);
+        }
+        // A ApiSales pode fornecer o mesmo componente em mais de uma moeda.
+        // Mantém a preferência histórica quando BRL está entre as opções declaradas.
+        if (currencies.contains("BRL")) {
+            return "BRL";
+        }
+        throw new WoobaMoedaDivergenteException(localizador);
+    }
+
+    private List<String> matchingCurrencies(List<MonetaryItem> items, Predicate<MonetaryItem> matches) {
+        return items.stream()
+                .filter(matches)
+                .map(MonetaryItem::currency)
+                .filter(currency -> currency != null)
+                .distinct()
+                .toList();
+    }
+
+    @SafeVarargs
+    private final Double monetaryAmount(List<MonetaryItem> items, String currency, String localizador,
+                                        Predicate<MonetaryItem>... criteria) {
+        boolean missingCurrency = false;
+        boolean differentCurrency = false;
+        for (Predicate<MonetaryItem> matches : criteria) {
+            for (MonetaryItem item : items) {
+                if (!matches.test(item)) {
+                    continue;
+                }
+                if (currency.equals(item.currency())) {
+                    return item.amount();
+                }
+                if (item.currency() == null) {
+                    missingCurrency = true;
+                } else {
+                    differentCurrency = true;
+                }
+            }
+        }
+        if (missingCurrency) {
+            throw new WoobaCampoAusenteException(localizador, "ReservaValor.moeda");
+        }
+        if (differentCurrency) {
+            throw new WoobaMoedaDivergenteException(localizador);
+        }
         return null;
     }
 
-    private Double monetaryAmount(JsonNode monetaryDetail, String infoDescription) {
-        JsonNode info = monetaryInfo(monetaryDetail, infoDescription, "BRL");
-        if (info == null) {
-            info = monetaryInfo(monetaryDetail, infoDescription, null);
-        }
-        return info == null ? null : doubleValue(info, "Amount");
+    private String normalizeCurrency(String currency) {
+        return isBlank(currency) ? null : currency.trim().toUpperCase(Locale.ROOT);
     }
 
-    private Double monetaryAmountByCode(JsonNode monetaryDetail, String code) {
-        JsonNode info = monetaryInfoByCode(monetaryDetail, code, "BRL");
-        if (info == null) {
-            info = monetaryInfoByCode(monetaryDetail, code, null);
+    private static final class WoobaMoedaDivergenteException extends IllegalArgumentException {
+        private WoobaMoedaDivergenteException(String localizador) {
+            super("Localizador " + localizador
+                    + ". Os valores da ApiSales estão em moedas diferentes, sem valores equivalentes na mesma moeda.");
         }
-        return info == null ? null : doubleValue(info, "Amount");
     }
 
-    private Double monetaryAmountByType(JsonNode monetaryDetail, int type) {
-        JsonNode info = monetaryInfoByType(monetaryDetail, type, "BRL");
-        if (info == null) {
-            info = monetaryInfoByType(monetaryDetail, type, null);
-        }
-        return info == null ? null : doubleValue(info, "Amount");
-    }
-
-    private String resolveCurrency(JsonNode monetaryDetail) {
-        JsonNode info = monetaryInfo(monetaryDetail, "Total", "BRL");
-        if (info == null) {
-            info = firstMonetaryInfo(monetaryDetail);
-        }
-        return info == null ? null : text(info, "CurrencyCode");
-    }
-
-    private JsonNode monetaryInfo(JsonNode monetaryDetail, String infoDescription, String currency) {
-        if (monetaryDetail == null || !monetaryDetail.path("MonetaryInfo").isArray()) {
-            return null;
+    private record MonetaryItem(String typeDescription, String code, String description, Integer type,
+                                String currency, double amount) {
+        boolean describedAs(String expected) {
+            return expected.equalsIgnoreCase(typeDescription);
         }
 
-        for (JsonNode info : monetaryDetail.path("MonetaryInfo")) {
-            String description = text(info, "MonetaryInfoTypeDescription");
-            String currencyCode = text(info, "CurrencyCode");
-            boolean sameDescription = infoDescription.equalsIgnoreCase(defaultString(description));
-            boolean sameCurrency = currency == null || currency.equalsIgnoreCase(defaultString(currencyCode));
-
-            if (sameDescription && sameCurrency) {
-                return info;
-            }
+        boolean hasCode(String expected) {
+            return expected.equalsIgnoreCase(code) || expected.equalsIgnoreCase(description);
         }
 
-        return null;
-    }
-
-    private JsonNode monetaryInfoByCode(JsonNode monetaryDetail, String code, String currency) {
-        if (monetaryDetail == null || !monetaryDetail.path("MonetaryInfo").isArray()) {
-            return null;
+        boolean hasType(int expected) {
+            return Integer.valueOf(expected).equals(type);
         }
-
-        for (JsonNode info : monetaryDetail.path("MonetaryInfo")) {
-            String infoCode = text(info, "Code");
-            String description = text(info, "Description");
-            String currencyCode = text(info, "CurrencyCode");
-            boolean sameCode = code.equalsIgnoreCase(defaultString(infoCode))
-                    || code.equalsIgnoreCase(defaultString(description));
-            boolean sameCurrency = currency == null || currency.equalsIgnoreCase(defaultString(currencyCode));
-
-            if (sameCode && sameCurrency) {
-                return info;
-            }
-        }
-
-        return null;
-    }
-
-    private JsonNode monetaryInfoByType(JsonNode monetaryDetail, int type, String currency) {
-        if (monetaryDetail == null || !monetaryDetail.path("MonetaryInfo").isArray()) {
-            return null;
-        }
-
-        for (JsonNode info : monetaryDetail.path("MonetaryInfo")) {
-            Integer monetaryType = intValue(info, "MonetaryInfoType");
-            String currencyCode = text(info, "CurrencyCode");
-            boolean sameType = Integer.valueOf(type).equals(monetaryType);
-            boolean sameCurrency = currency == null || currency.equalsIgnoreCase(defaultString(currencyCode));
-
-            if (sameType && sameCurrency) {
-                return info;
-            }
-        }
-
-        return null;
-    }
-
-    private JsonNode firstMonetaryInfo(JsonNode monetaryDetail) {
-        if (monetaryDetail == null || !monetaryDetail.path("MonetaryInfo").isArray()) {
-            return null;
-        }
-
-        Iterator<JsonNode> iterator = monetaryDetail.path("MonetaryInfo").elements();
-        return iterator.hasNext() ? iterator.next() : null;
     }
 
     private boolean hasMonetaryInfo(JsonNode monetaryDetails) {
@@ -752,26 +783,27 @@ public class WoobaAirReservationMapper {
         return false;
     }
 
-    private String buildRegraReserva(JsonNode header, JsonNode context, JsonNode airDetail, JsonNode links) {
+    private String buildRegraReserva(JsonNode header, boolean temCliente, JsonNode airDetail, JsonNode links) {
         StringBuilder regra = new StringBuilder();
-        appendRegra(regra, "WoobaUniqueId", text(header, "UniqueId"));
+        appendRegra(regra, "WoobaUniqueId", firstNonBlank(text(header, "UniqueId"), text(header, "TransactionUniqueId")));
         appendRegra(regra, "WoobaAirUniqueId", relatedAirUniqueId(links));
         appendRegra(regra, "WoobaTransactionType", text(header, "TransactionTypeDescription"));
         appendRegra(regra, "WoobaTransactionState", text(header, "TransactionStateDescription"));
         appendRegra(regra, "WoobaTicket", text(header, "Ticket"));
-        appendCustomerContext(regra, context.path("Customer"));
+        if (temCliente) {
+            appendRegra(regra, "WoobaCustomer", "true");
+        }
         appendRegra(regra, "Route", text(airDetail, "RouteDescription"));
         return regra.length() == 0 ? null : regra.toString();
     }
 
-    private void appendCustomerContext(StringBuilder regra, JsonNode customerNode) {
-        if (customerNode == null || customerNode.isMissingNode() || customerNode.isNull()) {
-            return;
+    private WoobaClienteContexto mapClienteWooba(JsonNode cliente) {
+        if (cliente.isMissingNode() || cliente.isNull()) {
+            return null;
         }
-
-        appendRegra(regra, "WoobaCustomer", "true");
-        appendRegra(regra, "WoobaCustomerId", text(customerNode, "Id"));
-        appendRegra(regra, "WoobaCustomerName", text(customerNode, "Name"));
+        JsonNode id = cliente.path("Id");
+        String idExterno = id.isIntegralNumber() || id.isTextual() ? id.asText() : null;
+        return new WoobaClienteContexto(idExterno, cliente.path("Name").textValue());
     }
 
     private String relatedAirUniqueId(JsonNode links) {
@@ -781,8 +813,9 @@ public class WoobaAirReservationMapper {
 
         for (JsonNode link : links) {
             String transactionType = text(link, "TransactionTypeDescription");
-            if ("AirReservation".equalsIgnoreCase(defaultString(transactionType))) {
-                return text(link, "UniqueId");
+            if (Integer.valueOf(1).equals(intValue(link, "TransactionType"))
+                    || "AirReservation".equalsIgnoreCase(defaultString(transactionType))) {
+                return firstNonBlank(text(link, "UniqueId"), text(link, "TransactionUniqueId"));
             }
         }
 
