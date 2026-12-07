@@ -1,6 +1,5 @@
 package com.confApi.wooba.sales;
 
-import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.dto.WoobaManualImportResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -17,13 +16,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class WoobaManualImportControllerTest {
     private final WoobaManualImportService service = mock(WoobaManualImportService.class);
-    private final TelegramErrorAlert telegram = mock(TelegramErrorAlert.class);
+    private final WoobaImportacaoAlertas importacaoAlertas = mock(WoobaImportacaoAlertas.class);
     private final String url = "/api/wooba/reservas-aereas/importar";
     private final String body = "{\"localizador\":\"JTTOQR\",\"dataCriacao\":\"2026-09-23\"}";
     private final UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken("api.confplus", "", List.of());
 
     private MockMvc mvc(boolean enabled) {
-        return MockMvcBuilders.standaloneSetup(new WoobaManualImportController(service, telegram, enabled, false, "api.confplus")).build();
+        return MockMvcBuilders.standaloneSetup(new WoobaManualImportController(service, importacaoAlertas, enabled, "api.confplus")).build();
     }
 
     @Test void deveExigirAutenticacaoEAcessoTecnico() throws Exception {
@@ -50,14 +49,16 @@ class WoobaManualImportControllerTest {
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.mensagem").value("Reserva nao encontrada."));
     }
 
-    @Test void deveRespeitarDesativacaoETelegramDesligado() throws Exception {
+    @Test void deveRespeitarDesativacaoEAlertarFalhasSemDetalhes() throws Exception {
         mvc(false).perform(post(url).principal(auth).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isServiceUnavailable());
         verifyNoInteractions(service);
-        when(service.importar(any())).thenThrow(new IllegalStateException("dado sensivel nao deve sair"));
+        var falha = new IllegalStateException("dado sensivel nao deve sair");
+        when(service.importar(any())).thenThrow(falha);
         mvc(true).perform(post(url).principal(auth).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isBadGateway()).andExpect(jsonPath("$.sucesso").value(false));
-        verifyNoInteractions(telegram);
+        verify(importacaoAlertas).erroSemDetalhes(any(), eq("JTTOQR"),
+                eq("Falha na importacao manual Wooba: IllegalStateException"), same(falha));
     }
 
     @Test void usuarioAusenteDeveRetornarAcaoEstruturada() throws Exception {
@@ -65,7 +66,7 @@ class WoobaManualImportControllerTest {
         mvc(true).perform(post(url).principal(auth).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.acao").value("SELECIONAR_USUARIO"))
                 .andExpect(jsonPath("$.sucesso").value(false));
-        verifyNoInteractions(telegram);
+        verifyNoInteractions(importacaoAlertas);
     }
 
     @Test void buscaDeUsuarioDeveExigirMesmasPermissoesEServicoAtivo() throws Exception {

@@ -8,7 +8,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -18,6 +20,129 @@ class WoobaAirReservationMapperTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final WoobaAirReservationMapper mapper = new WoobaAirReservationMapper();
+
+    @Test
+    void usaMoedaDoTotalDeVendaEmTodosOsComponentesDoPassageiro() throws Exception {
+        String detalhes = """
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"Fee","CurrencyCode":"BRL","Amount":50},
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"BRL","Amount":500},
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"EUR","Amount":100},
+                    {"MonetaryInfoTypeDescription":"Fee","CurrencyCode":"EUR","Amount":10},
+                    {"MonetaryInfoTypeDescription":"Total","CurrencyCode":" eur ","Amount":110}
+                ]},{"MonetaryDetailTypeDescription":"Net","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"BRL","Amount":450},
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"EUR","Amount":90}
+                ]}]
+                """;
+        ReservaAereo reserva = mapReservaMonetaria(detalhes, detalhes);
+        var valor = reserva.getPassageiros().get(0).getReservaValores().get(0);
+
+        assertEquals("EUR", valor.getMoeda());
+        assertEquals(100.0, valor.getValorTarifa());
+        assertEquals(90.0, valor.getValorTarifaNet());
+        assertEquals(10.0, valor.getValorRc());
+        assertEquals(110.0, reserva.getValorTotalReserva());
+        assertDoesNotThrow(() -> WoobaAirReservationMapper.validarValoresParaGravacao(reserva));
+        JsonNode json = objectMapper.valueToTree(reserva);
+        assertEquals("EUR", json.path("passageiros").get(0).path("reservaValores").get(0).path("moeda").asText());
+    }
+
+    @Test
+    void identificaMoedaDoNetQuandoOPassageiroTemSomenteNet() throws Exception {
+        ReservaAereo reserva = mapReservaMonetaria("""
+                [{"MonetaryDetailTypeDescription":"Net","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"CAD","Amount":90}
+                ]}]
+                """, """
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"Total","CurrencyCode":"BRL","Amount":400}
+                ]}]
+                """);
+        var valor = reserva.getPassageiros().get(0).getReservaValores().get(0);
+
+        assertEquals("CAD", valor.getMoeda());
+        assertNull(valor.getValorTarifa());
+        assertEquals(90.0, valor.getValorTarifaNet());
+    }
+
+    @Test
+    void identificaMoedaMesmoComPrimeiroItemApenasInformativo() throws Exception {
+        ReservaAereo reserva = mapReservaMonetaria("""
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"Tax"},
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"USD","Amount":110}
+                ]}]
+                """, "[]");
+        var valor = reserva.getPassageiros().get(0).getReservaValores().get(0);
+
+        assertEquals("USD", valor.getMoeda());
+        assertEquals(110.0, valor.getValorTarifa());
+    }
+
+    @Test
+    void informaLocalizadorECampoAoPrepararGravacaoDeValorSemMoeda() throws Exception {
+        ReservaAereo reserva = mapReservaMonetaria("""
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"Tax","Amount":15},
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"USD","Amount":100}
+                ]}]
+                """, "[]");
+        WoobaCampoAusenteException erro = assertThrows(WoobaCampoAusenteException.class,
+                () -> WoobaAirReservationMapper.validarValoresParaGravacao(reserva));
+
+        assertEquals("MON123", erro.getLocalizador());
+        assertEquals("ReservaValor.moeda", erro.getCampo());
+        JsonNode inspecao = objectMapper.valueToTree(reserva);
+        assertEquals("MON123", inspecao.path("localizador").asText());
+        assertTrue(inspecao.path("erroValores").isMissingNode());
+        assertNull(reserva.getPassageiros().get(0).getReservaValores());
+    }
+
+    @Test
+    void recusaVendaENetSemUmaMoedaEmComumAoPrepararGravacao() throws Exception {
+        ReservaAereo reserva = mapReservaMonetaria("""
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"USD","Amount":100}
+                ]},{"MonetaryDetailTypeDescription":"Net","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"BRL","Amount":400}
+                ]}]
+                """, "[]");
+        IllegalArgumentException erro = assertThrows(IllegalArgumentException.class,
+                () -> WoobaAirReservationMapper.validarValoresParaGravacao(reserva));
+
+        assertTrue(erro.getMessage().contains("MON123"));
+        assertTrue(erro.getMessage().contains("moedas diferentes"));
+    }
+
+    @Test
+    void totalSemMoedaAdiaValidacaoSemImpedirLeituraDosDadosValidos() throws Exception {
+        ReservaAereo reserva = mapReservaMonetaria("""
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"FarePrice","CurrencyCode":"USD","Amount":100}
+                ]}]
+                """, """
+                [{"MonetaryDetailTypeDescription":"Sale","MonetaryInfo":[
+                    {"MonetaryInfoTypeDescription":"Total","Amount":120}
+                ]}]
+                """);
+
+        assertEquals("USD", reserva.getPassageiros().get(0).getReservaValores().get(0).getMoeda());
+        assertNull(reserva.getValorTotalReserva());
+        assertThrows(WoobaCampoAusenteException.class,
+                () -> WoobaAirReservationMapper.validarValoresParaGravacao(reserva));
+    }
+
+    private ReservaAereo mapReservaMonetaria(String detalhesPassageiro, String detalhesReserva) throws Exception {
+        JsonNode transaction = objectMapper.readTree("""
+                {"Header":{"Locator":"MON123"},"ProductDetail":{"AirReservationDetail":{
+                    "Passengers":[{"MonetaryDetail":%s}],"MonetaryDetail":%s
+                }}}
+                """.formatted(detalhesPassageiro, detalhesReserva));
+        WoobaSalesDetailsResponse details = new WoobaSalesDetailsResponse();
+        details.setTransaction(transaction);
+        return mapper.toReservaAereo(details, null);
+    }
 
     @Test
     void origemDoPagamentoUsaHeaderAirMesmoQuandoLinkDoPagamentoEhTkt() throws Exception {
@@ -68,7 +193,7 @@ class WoobaAirReservationMapperTest {
     }
 
     @Test
-    void deveMarcarReservaParaIgnorarQuandoContextCustomerVierPreenchido() throws Exception {
+    void deveMapearClienteSemExporNomeOuIdNaRegraOuNoJsonLegado() throws Exception {
         JsonNode root = objectMapper.readTree("""
                 {
                   "Transaction": {
@@ -111,8 +236,25 @@ class WoobaAirReservationMapperTest {
 
         assertNotNull(reserva.getRegraReserva());
         assertTrue(reserva.getRegraReserva().contains("WoobaCustomer=true"));
-        assertTrue(reserva.getRegraReserva().contains("WoobaCustomerId=13659"));
-        assertTrue(reserva.getRegraReserva().contains("WoobaCustomerName=TREVO OPERACIONAL"));
+        assertEquals(new WoobaClienteContexto("13659", "TREVO OPERACIONAL"), reserva.getClienteWooba());
+        String json = objectMapper.writeValueAsString(reserva);
+        assertFalse(json.contains("clienteWooba"));
+        assertFalse(json.contains("13659"));
+        assertFalse(json.contains("TREVO OPERACIONAL"));
+    }
+
+    @Test
+    void preservaClientePresenteSemIdValidoParaValidacaoDaImportacao() throws Exception {
+        WoobaSalesDetailsResponse details = new WoobaSalesDetailsResponse();
+        details.setTransaction(objectMapper.readTree("""
+                {"Header":{"Locator":"ABC123"},"Context":{"Customer":{"Id":true,"Name":"  Empresa  "}},
+                 "ProductDetail":{"AirReservationDetail":{}}}
+                """));
+
+        ReservaAereo reserva = mapper.toReservaAereo(details, null);
+
+        assertEquals(new WoobaClienteContexto(null, "Empresa"), reserva.getClienteWooba());
+        assertTrue(reserva.getRegraReserva().contains("WoobaCustomer=true"));
     }
 
     @Test
@@ -155,7 +297,8 @@ class WoobaAirReservationMapperTest {
         ReservaAereo reserva = mapper.toReservaAereo(details, null);
 
         assertNotNull(reserva.getRegraReserva());
-        assertTrue(!reserva.getRegraReserva().contains("WoobaCustomer=true"));
+        assertFalse(reserva.getRegraReserva().contains("WoobaCustomer=true"));
+        assertNull(reserva.getClienteWooba());
     }
 
     @Test

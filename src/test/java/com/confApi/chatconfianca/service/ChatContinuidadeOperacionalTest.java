@@ -1,13 +1,27 @@
 package com.confApi.chatconfianca.service;
 
+import com.confApi.chatconfianca.contexto.ChatAjudaContextualService;
+import com.confApi.chatconfianca.contexto.ChatContextoClienteDTO;
+import com.confApi.chatconfianca.contexto.ChatContextoContinuidade;
+import com.confApi.chatconfianca.contexto.ChatReservaCopilotoConsultaService;
 import com.confApi.chatconfianca.dto.enums.RemetenteTipo;
 import com.confApi.chatconfianca.dto.model.Mensagem;
+import com.confApi.chatconfianca.dto.model.RefAgencia;
+import com.confApi.chatconfianca.dto.request.PerguntarConfiaRequest;
+import com.confApi.chatconfianca.dto.response.SessaoChatResponse;
+import com.confApi.chatconfianca.financeiro.ChatDocumentoFinanceiroService;
+import com.confApi.chatconfianca.reservas.ChatReservaConsultaClient;
+import com.confApi.chatgpt.dto.ChatMessageDTO;
+import com.confApi.chatgpt.dto.ChatResponseDTO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class ChatContinuidadeOperacionalTest {
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
@@ -80,6 +94,68 @@ class ChatContinuidadeOperacionalTest {
         String pesquisa = "{\"status\":\"OK\",\"mensagem\":\"Vou buscar. Aguarde um momento.\"}";
         assertEquals(pesquisa, ChatContinuidadeOperacional.concluirSemPromessa(pesquisa));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DADOS_CONSULTADOS", "ERRO_INTEGRACAO", "CONSULTA_BLOQUEADA", "REFERENCIA_AMBIGUA"})
+    void continuaReservaConsultadaEmPerguntasBrevesSemReabrirReferenciaBloqueada(String resultadoRegras)
+            throws Exception {
+        var agencia = new RefAgencia();
+        agencia.setCodgAgencia(321);
+        var sessao = new SessaoChatResponse();
+        sessao.setAgencia(agencia);
+        long agora = System.currentTimeMillis();
+        var consulta = bot(Map.of("consultaReservas", Map.of(
+                "schema", "chat.reservas-consulta.v1", "statusConsulta", "DADOS_CONSULTADOS",
+                "contexto", Map.of("conversa", 10, "agencia", 321, "usuario", 7, "atualizadoEm", agora,
+                        "selecionadaId", 100, "itens", List.of(Map.of("reservaId", 100)), "filtros", Map.of()))));
+        consulta.setConversaId(10L);
+        var regras = perguntaCopiloto("Quais são as regras?");
+        ChatContextoContinuidade.completar(regras, sessao, List.of(consulta), mapper);
+        assertEquals("100", regras.getContextoCliente().getRecurso().getId());
+
+        var payload = mapper.createObjectNode();
+        payload.put("schema", "chat.copiloto-regras.v1").put("resultadoTarefa", resultadoRegras)
+                .put("conversa", 10).put("agencia", 321).put("usuario", 7).put("atualizadoEm", agora);
+        if (!"CONSULTA_BLOQUEADA".equals(resultadoRegras)) {
+            payload.putObject("recurso").put("tipo", "RESERVA_AEREA").put("id", "100");
+        }
+        var respostaRegras = new ChatResponseDTO(null, "Resposta de regras", List.of(), null, List.of(),
+                List.of(new ChatMessageDTO("system", mapper.writeValueAsString(payload))), List.of());
+        var ultimoBot = bot(Map.of());
+        ultimoBot.setConversaId(10L);
+        ultimoBot.setConteudoJson(ChatReservaCopilotoConsultaService.anexarRegras("{}", respostaRegras, mapper));
+        var historico = List.of(consulta, ultimoBot);
+        var contextual = new ChatAjudaContextualService(mock(ChatContextualAcessoService.class),
+                mock(ChatReservaConsultaClient.class), mock(ChatDocumentoFinanceiroService.class), mapper);
+        boolean preserva = List.of("DADOS_CONSULTADOS", "ERRO_INTEGRACAO").contains(resultadoRegras);
+
+        for (String texto : List.of("Quais os horários?", "Qual é o localizador?")) {
+            var pergunta = perguntaCopiloto(texto);
+            ChatContextoContinuidade.completar(pergunta, sessao, historico, mapper);
+            assertEquals(preserva, contextual.podeAtender(pergunta, sessao, historico));
+            if (preserva) {
+                assertEquals("100", pergunta.getContextoCliente().getRecurso().getId());
+            } else {
+                assertNull(pergunta.getContextoCliente().getRecurso());
+            }
+        }
+    }
+
+    private PerguntarConfiaRequest perguntaCopiloto(String mensagem) {
+        var pergunta = new PerguntarConfiaRequest();
+        pergunta.setConversaId(10L);
+        pergunta.setCodgUsuario(7);
+        pergunta.setCodgAgenciaSessao(321);
+        pergunta.setMensagem(mensagem);
+        var contexto = new ChatContextoClienteDTO();
+        contexto.setCanal("WEB");
+        contexto.setTela("CHAT");
+        contexto.setCapacidades(List.of("ABRIR_RESERVA"));
+        contexto.setCopilotoAereoVersao(1);
+        pergunta.setContextoCliente(contexto);
+        return pergunta;
+    }
+
     private String completar(String texto, Mensagem m) { return ChatContinuidadeOperacional.completarLocalizador(texto, List.of(m), mapper); }
     private String orientar(String texto, Mensagem m) { return ChatContinuidadeOperacional.orientarEtapa(texto, 10L, List.of(m), mapper); }
     private Mensagem card(String status, long conversa) throws Exception {

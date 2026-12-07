@@ -4,6 +4,9 @@ import com.confApi.db.confManager.reservaAereo.ReservaAereo;
 import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.WoobaAirReservationSyncResult;
 import com.confApi.wooba.sales.WoobaAirReservationService;
+import com.confApi.wooba.sales.WoobaCampoAusenteException;
+import com.confApi.wooba.sales.WoobaImportacaoAlertas;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -112,6 +115,8 @@ class WoobaWebhookServiceTest {
         TelegramErrorAlert telegramErrorAlert = mock(TelegramErrorAlert.class);
         ReflectionTestUtils.setField(service, "telegramErrorAlert", telegramErrorAlert);
         ReflectionTestUtils.setField(service, "telegramEnabled", false);
+        ReflectionTestUtils.setField(service, "importacaoAlertas",
+                new WoobaImportacaoAlertas(telegramErrorAlert, new ObjectMapper(), false, 1440));
 
         WoobaWebhookRequest request = new WoobaWebhookRequest();
         request.setApi("Travellink-ApiSales");
@@ -152,7 +157,10 @@ class WoobaWebhookServiceTest {
         WoobaWebhookRequest request = new WoobaWebhookRequest();
         request.setApi("Travellink-ApiSales");
         request.setTransactionType(1);
+        request.setLocator("FYVGWW");
 
-        assertThrows(IllegalArgumentException.class, () -> service.processar(request));
+        WoobaCampoAusenteException erro = assertThrows(WoobaCampoAusenteException.class, () -> service.processar(request));
+        assertEquals("FYVGWW", erro.getLocalizador());
+        assertEquals("UniqueId", erro.getCampo());
     }
 }

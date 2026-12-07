@@ -764,7 +764,8 @@ class ChatConfiancaIaServiceReservasRecentesTest {
         prepararRespostaIa(request, List.of(acaoSimularRemarcacao("OLD123")), null);
         when(chatService.actionApis(anyList(), any())).thenThrow(new NullPointerException("dado ausente"));
         ChatConfiancaIaResponse response = service.perguntar(request);
-        assertTrue(response.getActions().isEmpty());
+        assertEquals(List.of("FALAR_ATENDENTE"), response.getActions().stream().map(ChatActionDTO::code).toList());
+        assertNull(response.getAcaoSolicitada());
         verify(chatService, never()).extrairAcoesDisponiveis(anyList());
     }
 
@@ -909,6 +910,50 @@ class ChatConfiancaIaServiceReservasRecentesTest {
         verify(chatConfiancaService).registrarMensagemBot(eq(10L), anyString(), conteudo.capture());
         assertEquals(1, mapper.readTree(conteudo.getValue()).path("actions").size());
         verifyNoInteractions(openAi, call);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "true,OPENAI_HTTP_429,CLASSIFICACAO_OPENAI_HTTP_429",
+        "false,OPENAI_RESPONSES_HTTP_503,GERACAO_OPENAI_RESPONSES_HTTP_503",
+        "false,payload privado de exemplo,GERACAO_OPENAI_INDISPONIVEL"
+    })
+    void falhaDoProvedorPreservaEtapaECodigoSemExporDados(boolean classificacao, String codigo, String esperado)
+            throws Exception {
+        var request = request("Como posso organizar minha rotina?");
+        prepararContexto(request);
+        var properties = new java.util.Properties();
+        properties.setProperty("version", "0.0.1-SNAPSHOT");
+        properties.setProperty("time", "2026-11-30T16:00:00Z");
+        service.setBuildProperties(new org.springframework.boot.info.BuildProperties(properties));
+        when(profiles.systemPrompt(anyString(), anyLong(), anyLong())).thenReturn("prompt");
+        when(chatConfiancaService.registrarMensagemBot(eq(10L), anyString(), anyString())).thenReturn(new Mensagem());
+        var falha = new com.confApi.chatgpt.service.OpenAiUnavailableException(codigo);
+        if (classificacao) {
+            when(chatService.actionApis(anyList(), any())).thenThrow(new ChatService.ClassificacaoIndisponivel(falha));
+        } else {
+            when(chatService.actionApis(anyList(), any())).thenReturn(List.of());
+            when(chatService.chat(any(), anyList(), isNull())).thenThrow(falha);
+        }
+        var response = service.perguntar(request);
+        assertTrue(response.getResposta().contains("Tente novamente"));
+        assertTrue(response.getActions().stream().anyMatch(a -> "FALAR_ATENDENTE".equals(a.code())));
+        assertTrue(!response.isAtendenteSolicitado());
+        assertNull(response.getAcaoSolicitada());
+        if (classificacao) verify(chatService, never()).chat(any(), anyList(), any());
+
+        var audit = ArgumentCaptor.forClass(ChatConfiancaDecisaoIa.class);
+        verify(chatIaDecisaoAuditService).registrar(eq(10L), eq(30L), any(), any(), audit.capture(),
+                eq(true), eq(false), any(), anyLong());
+        assertEquals("ERRO", audit.getValue().getStatusResultado());
+        assertEquals(esperado, audit.getValue().getErroCodigo());
+        var persistido = ArgumentCaptor.forClass(String.class);
+        verify(chatConfiancaService).registrarMensagemBot(eq(10L), eq(response.getResposta()), persistido.capture());
+        var observacao = mapper.readTree(persistido.getValue()).path("observabilidade");
+        assertEquals("ERRO_INTEGRACAO", observacao.path("resultadoTarefa").asText());
+        assertEquals(esperado, observacao.path("erroCodigo").asText());
+        assertEquals("0.0.1-SNAPSHOT-2026-11-30T160000Z", observacao.path("build").asText());
+        assertTrue(!persistido.getValue().contains("payload privado"));
     }
 
     private PerguntarConfiaRequest request(String mensagem) {

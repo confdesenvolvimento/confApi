@@ -20,6 +20,29 @@ class MobileRoutesTest {
         assertThrows(MobileFailure.class, () -> MobileRoutes.require("confapi", "GET", "v2/aereo/cancelarReservaRequest", null));
         assertThrows(MobileFailure.class, () -> MobileRoutes.require("confapi", "POST", "v2/aereo/cancelarReservaRequest/admin", null));
     }
+    @Test void tarifaPathsAllowOnlyTheMobileOperations() {
+        assertDoesNotThrow(() -> MobileRoutes.require("cache", "POST", "CacheAereo/alerta-tarifa/faixa", null));
+        assertDoesNotThrow(() -> MobileRoutes.require("manager", "GET", "alertas/meus", null));
+        assertDoesNotThrow(() -> MobileRoutes.require("manager", "POST", "alertas/meus/lote", null));
+        assertDoesNotThrow(() -> MobileRoutes.require("manager", "PUT", "alertas/meus/18/meta", null));
+        assertDoesNotThrow(() -> MobileRoutes.require("manager", "PUT", "alertas/meus/18/desativar", null));
+        assertThrows(MobileFailure.class, () -> MobileRoutes.require("manager", "POST", "alertas/18/meta-atingida", null));
+        assertThrows(MobileFailure.class, () -> MobileRoutes.require("cache", "GET", "CacheAereo/alerta-tarifa/faixa", null));
+    }
+
+    @Test void tarifaDelegationUsesSessionUserAndBindsScopeAndOperation() {
+        var perfil = MobileUpstream.JSON.valueToTree(Map.of("id", 42, "agencia", Map.of("id", 99)));
+        var contexto = new MobileSessions.Session("fixture", "device", perfil, true);
+        var headers = MobileAlertaTarifaDelegacao.headers(contexto, "99", "7", "PUT", "alertas/meus/18/meta",
+                1796126400L, "fixture-mobile-alerta-secret-delegacao");
+        assertEquals("42", headers.get("X-Alerta-Mobile-Usuario"));
+        assertEquals("99", headers.get("X-Agencia-Id"));
+        assertEquals("7", headers.get("X-Unidade-Id"));
+        assertEquals("5e9f8a90fc4f934703602e5d1adce3e0d74f2439ee2ea0b0efaec82293671b85",
+                headers.get("X-Alerta-Mobile-Assinatura"));
+        assertThrows(MobileFailure.class, () -> MobileAlertaTarifaDelegacao.headers(contexto, "98", "7", "PUT",
+                "alertas/meus/18/meta", 1796126400L, "fixture-mobile-alerta-secret-delegacao"));
+    }
     MobileSessions.Session session=new MobileSessions.Session("fixture","device",MobileUpstream.JSON.valueToTree(Map.of("id",42,"codigo",420,"tokenAcesso","own-key")),true);
     @ParameterizedTest @CsvSource({"manager,GET,dispositivo","manager,POST,usuario","manager,PUT,unidade/1","hub,POST,user/auth","hub,POST,menssage","confapi,POST,v1/chat-confianca/gestao/usuarios","manager,GET,propertiesapp","manager,POST,reservaAereo/deleteAll","confapi,GET,v1/aereo/admin"})
     void nonMobileAndAdministrativeRoutesAreClosed(String service,String method,String path){assertThrows(MobileFailure.class,()->MobileRoutes.require(service,method,path,null));}

@@ -53,6 +53,8 @@ import com.confApi.hub.limites.dto.StatusResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
@@ -2125,6 +2127,43 @@ class ChatConfiancaRemarcacaoServiceTest {
     }
 
     @Test
+    void ofertaExpiradaNaVoltaRecomecaPesquisaPelaIdaComOsCriteriosOriginais() throws Exception {
+        prepararSimulacaoConjunta();
+        String passageiros = simulacao.getPassageirosJson();
+        var ida = pesquisaRemarcacao();
+        ida.setData(LocalDate.now().plusDays(30));
+        ida.setPeriodo("MANHA");
+        simulacao.setCriteriosJson(mapper.writeValueAsString(ida));
+        service.simular(SIMULACAO_ID, simular(0, 0));
+        assertEquals(1, simulacao.getTrechoIndice());
+
+        var volta = pesquisaRemarcacao();
+        volta.setData(LocalDate.now().plusDays(33));
+        volta.setPeriodo("TARDE");
+        simulacao.setCriteriosJson(mapper.writeValueAsString(volta));
+        simulacao.setResultadosJson(mapper.writeValueAsString(
+                List.of(opcaoPesquisa("VOLTA-ID", "BSB", "CGB", "5678"))));
+        var expirada = new TarifarResponse();
+        expirada.setSessaoExpirada(true);
+        when(aereoClient.tarifarEstrita(any())).thenReturn(expirada);
+
+        var recuperacao = service.simular(SIMULACAO_ID, simular(0, 0));
+
+        assertEquals("AGUARDANDO_CRITERIOS", recuperacao.getStatus());
+        assertEquals(1, recuperacao.getOrdemTrechoAtual());
+        assertEquals(0, simulacao.getTrechoIndice());
+        assertEquals("CGB", recuperacao.getCriterios().getOrigem());
+        assertEquals("BSB", recuperacao.getCriterios().getDestino());
+        assertEquals(ida.getData(), recuperacao.getCriterios().getDataSugerida());
+        assertEquals("MANHA", recuperacao.getCriterios().getPeriodo());
+        assertEquals(passageiros, simulacao.getPassageirosJson());
+        assertNull(simulacao.getResultadosJson());
+        assertEquals(1, service.consultar(SIMULACAO_ID, USUARIO_ID).getOrdemTrechoAtual());
+        assertThrows(RegraDeNegocioException.class, () -> service.simular(SIMULACAO_ID, simular(0, 0)));
+        verify(aereoClient).tarifarEstrita(any());
+    }
+
+    @Test
     void rateioUmDeDoisTrechosNaoDividePassageiroNovamenteNemBaseDeMulta() throws Exception {
         prepararTarifacaoIndividual(2, 600, 350, 700);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "ratearValoresOriginaisPorTrecho", true);
@@ -2479,8 +2518,10 @@ class ChatConfiancaRemarcacaoServiceTest {
         return passageiro;
     }
 
-    @Test
-    void voltarAposTresFalhasConjuntasNaoReidrataOfertasNemPermiteQuartaTarifacao() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retomarAposTresFalhasConjuntasNaoReidrataOfertasNemPermiteQuartaTarifacao(boolean estadoLegado)
+            throws Exception {
         prepararSimulacaoConjunta();
         var criteriosIda = pesquisaRemarcacao(); criteriosIda.setData(LocalDate.now().plusDays(30));
         simulacao.setCriteriosJson(mapper.writeValueAsString(criteriosIda));
@@ -2491,12 +2532,21 @@ class ChatConfiancaRemarcacaoServiceTest {
         when(aereoClient.tarifarEstrita(any())).thenReturn(null);
         service.simular(SIMULACAO_ID, simular(0, 0));
         service.simular(SIMULACAO_ID, simular(0, 0));
-        assertEquals("AGUARDANDO_CRITERIOS", service.simular(SIMULACAO_ID, simular(0, 0)).getStatus());
         String passageiros = simulacao.getPassageirosJson();
-        var voltar = new RemarcacaoRequest.Voltar();
-        voltar.setCodgUsuario(USUARIO_ID); voltar.setVersaoEsperada(simulacao.getVersao());
-        var response = service.voltar(SIMULACAO_ID, voltar);
+        var response = service.simular(SIMULACAO_ID, simular(0, 0));
+        if (estadoLegado) {
+            // Simulações anteriores podiam ter a volta ativa mesmo com ambas as ofertas descartadas.
+            simulacao.setTrechoIndice(1);
+            simulacao.setOrigem("BSB");
+            simulacao.setDestino("CGB");
+            simulacao.setCriteriosJson(mapper.writeValueAsString(criteriosVolta));
+            var voltar = new RemarcacaoRequest.Voltar();
+            voltar.setCodgUsuario(USUARIO_ID);
+            voltar.setVersaoEsperada(simulacao.getVersao());
+            response = service.voltar(SIMULACAO_ID, voltar);
+        }
         assertEquals("AGUARDANDO_CRITERIOS", response.getStatus());
+        assertEquals(1, response.getOrdemTrechoAtual());
         assertTrue(response.getOpcoes().isEmpty());
         assertEquals(criteriosIda.getData(), response.getCriterios().getDataSugerida());
         assertEquals(passageiros, simulacao.getPassageirosJson());

@@ -7,6 +7,7 @@ import com.confApi.wooba.sales.dto.WoobaSalesDetailsResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.HashMap;
 import java.util.List;
@@ -64,6 +65,64 @@ class WoobaIssuedAirReservationImportServiceTest {
         service.processar("TKT-ATPXGW", 100);
         verifyNoInteractions(resolver, sync);
         verify(client, times(1)).details(anyString());
+    }
+
+    @Test
+    void retomaAirComClienteMesmoQuandoBilheteSemClienteJaEstaCompleto() throws Exception {
+        habilitarImportacaoClientes();
+        WoobaSalesDetailsResponse ticket = details(100, "ATPXGW", "VALERIA", "1272312361467");
+        WoobaSalesDetailsResponse air = details(1, "ATPXGW", "VALERIA", "1272312361467");
+        adicionarCliente(air, "341");
+        database.put("ATPXGW", mapper.toReservaAereo(ticket, null));
+        when(client.details("TKT-ATPXGW")).thenReturn(ticket);
+        when(client.details("AIR-ATPXGW")).thenReturn(air);
+
+        service.processar("TKT-ATPXGW", 100);
+
+        verify(sync).sincronizar(argThat(reserva -> reserva.getClienteWooba() != null
+                && "341".equals(reserva.getClienteWooba().idExterno())));
+    }
+
+    @Test
+    void recusaClientesDiferentesNoAirENoBilheteAntesDeGravar() throws Exception {
+        habilitarImportacaoClientes();
+        WoobaSalesDetailsResponse ticket = details(100, "ATPXGW", "VALERIA", "1272312361467");
+        WoobaSalesDetailsResponse air = details(1, "ATPXGW", "VALERIA", "1272312361467");
+        adicionarCliente(air, "341");
+        adicionarCliente(ticket, "342");
+        ((ObjectNode) air.getTransaction()).withArray("Links").addObject().put("TransactionType", 100)
+                .put("TransactionState", 4).put("UniqueId", "TKT-ATPXGW");
+        when(client.details("TKT-ATPXGW")).thenReturn(ticket);
+        when(client.details("AIR-ATPXGW")).thenReturn(air);
+
+        assertThrows(IllegalStateException.class, () -> service.processar("AIR-ATPXGW", 1));
+
+        verifyNoInteractions(sync);
+    }
+
+    @Test
+    void recusaBilheteComMaisDeUmaReservaAirAntesDeGravar() throws Exception {
+        habilitarImportacaoClientes();
+        WoobaSalesDetailsResponse ticket = details(100, "ATPXGW", "VALERIA", "1272312361467");
+        adicionarCliente(ticket, "341");
+        ((ObjectNode) ticket.getTransaction()).withArray("Links").addObject().put("TransactionType", 1)
+                .put("UniqueId", "AIR-OUTRA");
+        when(client.details("TKT-ATPXGW")).thenReturn(ticket);
+
+        assertThrows(IllegalStateException.class, () -> service.processar("TKT-ATPXGW", 100));
+
+        verify(client).details("TKT-ATPXGW");
+        verifyNoMoreInteractions(client);
+        verifyNoInteractions(sync);
+    }
+
+    private void habilitarImportacaoClientes() {
+        ReflectionTestUtils.setField(service, "importacaoClientes", new WoobaClienteImportacao(true));
+    }
+
+    private void adicionarCliente(WoobaSalesDetailsResponse details, String id) {
+        ((ObjectNode) details.getTransaction().path("Context")).putObject("Customer")
+                .put("Id", id).put("Name", "Cliente de teste");
     }
 
     @Test
@@ -189,6 +248,19 @@ class WoobaIssuedAirReservationImportServiceTest {
         when(client.details("AIR-ATPXGW")).thenReturn(details(1, "ATPXGW", "VALERIA", "1272312361467"));
         doReturn(WoobaAirReservationSyncResult.processed(new ReservaAereo())).when(sync).sincronizar(any());
         assertThrows(IllegalStateException.class, () -> service.processar("AIR-ATPXGW", 1));
+    }
+
+    @Test
+    void preservaCampoAusenteAoDeixarEmissaoPendente() throws Exception {
+        when(client.details("AIR-ATPXGW")).thenReturn(details(1, "ATPXGW", "VALERIA", "1272312361467"));
+        var resultado = WoobaAirReservationSyncResult.ignored("Agencia nao localizada no Manager.", null);
+        resultado.registrarCampoAusente("ATPXGW", "cadastro da agência Wooba 123");
+        doReturn(resultado).when(sync).sincronizar(any());
+
+        IllegalStateException erro = assertThrows(IllegalStateException.class,
+                () -> service.processar("AIR-ATPXGW", 1));
+
+        assertEquals(resultado.causaCampoAusente(), erro.getCause());
     }
 
     @Test

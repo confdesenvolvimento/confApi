@@ -14,8 +14,10 @@ import com.confApi.chatconfianca.dto.enums.VisibilidadeMensagem;
 import com.confApi.chatconfianca.dto.model.AtendimentoAvaliacao;
 import com.confApi.chatconfianca.dto.model.AtendenteStatus;
 import com.confApi.chatconfianca.dto.model.Conversa;
+import com.confApi.chatconfianca.dto.model.ConversaEvento;
 import com.confApi.chatconfianca.dto.model.ConversaParticipante;
 import com.confApi.chatconfianca.dto.model.ConversaTransferencia;
+import com.confApi.chatconfianca.dto.model.DashboardAtendimentoResumo;
 import com.confApi.chatconfianca.dto.model.DepartamentoAtendente;
 import com.confApi.chatconfianca.dto.model.DepartamentoUnidade;
 import com.confApi.chatconfianca.dto.model.FilaAtendimento;
@@ -34,6 +36,7 @@ import com.confApi.chatconfianca.dto.request.EnviarMensagemRequest;
 import com.confApi.chatconfianca.dto.request.RegistrarLeituraRequest;
 import com.confApi.chatconfianca.dto.response.ChatNotificacaoResumoResponse;
 import com.confApi.chatconfianca.dto.response.DepartamentoAtendimentoOpcao;
+import com.confApi.chatconfianca.dto.response.SessaoChatResponse;
 import com.confApi.exception.RegraDeNegocioException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,8 +56,10 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1366,5 +1371,77 @@ class ChatConfiancaServiceTest {
         vinculo.setLimiteChatsSimultaneos(3);
         vinculo.setAtivo(true);
         return vinculo;
+    }
+
+    @Test
+    void painelContaResolucaoConfirmadaInatividadeEAtendimentoHumanoSeparadamente() {
+        ChatConfiancaService servicoGestao = spy(service);
+        SessaoChatResponse sessao = new SessaoChatResponse();
+        sessao.setAdmin(true);
+        doReturn(sessao).when(servicoGestao).montarSessao(ATENDENTE);
+        doReturn(List.of()).when(manager).getList(eq("chat-confianca/consultas/resumos/unidade/1"), any());
+
+        Conversa autoencerrada = conversaPainel(2L, StatusConversa.ENCERRADA, "RESOLVIDA_IA_AUTO - Inatividade");
+        autoencerrada.setAtendenteResponsavelCodgUsuario(200);
+        Conversa comResponsavel = conversaPainel(9L, StatusConversa.AGUARDANDO_SOLICITANTE, null);
+        comResponsavel.setAtendenteResponsavelCodgUsuario(201);
+        Conversa outraUnidade = conversaPainel(11L, StatusConversa.ENCERRADA, "RESOLVIDA_IA");
+        outraUnidade.setCodgUnidade(2);
+        Conversa atendimentoDireto = conversaPainel(12L, StatusConversa.ENCERRADA, null);
+        atendimentoDireto.setMetadadosJson("{}");
+
+        doReturn(List.of(
+                conversaPainel(1L, StatusConversa.ENCERRADA, "RESOLVIDA_IA - Solicitante confirmou"),
+                autoencerrada,
+                conversaPainel(3L, StatusConversa.ENCERRADA, "RESOLVIDA_IA"),
+                conversaPainel(4L, StatusConversa.ENCERRADA, "RESOLVIDA_IA_AUTO"),
+                conversaPainel(5L, StatusConversa.ENCERRADA, "ENCERRADO_PELO_SOLICITANTE"),
+                conversaPainel(6L, StatusConversa.ENCERRADA, "RESOLVIDA_IA_OUTRA"),
+                conversaPainel(7L, StatusConversa.ENCERRADA, "Atendimento concluido"),
+                conversaPainel(8L, StatusConversa.AGUARDANDO_ATENDENTE, null),
+                comResponsavel,
+                conversaPainel(10L, StatusConversa.AGUARDANDO_SOLICITANTE, "RESOLVIDA_IA"),
+                outraUnidade,
+                atendimentoDireto))
+                .when(manager).getList(eq("chat-confianca/persistencia/conversas"), any());
+        doReturn(List.of(eventoEncaminhamentoPainel(7L), eventoEncaminhamentoPainel(11L)))
+                .when(manager).getList(eq("chat-confianca/persistencia/conversa-eventos"), any());
+        doReturn(List.of(avaliacaoPainel(1L, 4), avaliacaoPainel(2L, 1), avaliacaoPainel(3L, 5), avaliacaoPainel(7L, 3)))
+                .when(manager).getList(eq("chat-confianca/persistencia/atendimento-avaliacoes"), any());
+
+        DashboardAtendimentoResumo painel = servicoGestao.dashboardUnidade(CODG_UNIDADE, ATENDENTE);
+
+        assertEquals(10L, painel.getConfiaTotal());
+        assertEquals(2L, painel.getConfiaResolvidas());
+        assertEquals(2L, painel.getConfiaAutoEncerradas());
+        assertEquals(3L, painel.getConfiaEncaminhadasHumano());
+        assertEquals(1L, painel.getConfiaEmAndamento());
+        assertEquals(2L, painel.getConfiaAvaliacoes());
+        assertEquals(4.5, painel.getConfiaNotaMedia());
+        assertEquals(1L, painel.getConfiaMotivosEncaminhamento().get(0).getTotal());
+    }
+
+    private Conversa conversaPainel(long id, StatusConversa status, String motivo) {
+        Conversa conversa = new Conversa();
+        conversa.setId(id);
+        conversa.setCodgUnidade(CODG_UNIDADE);
+        conversa.setStatus(status);
+        conversa.setMotivoEncerramento(motivo);
+        conversa.setMetadadosJson("{\"origem\":\"CONFIA\"}");
+        return conversa;
+    }
+
+    private ConversaEvento eventoEncaminhamentoPainel(long conversaId) {
+        ConversaEvento evento = new ConversaEvento();
+        evento.setConversaId(conversaId);
+        evento.setTipoEvento("ATENDIMENTO_HUMANO_SOLICITADO");
+        return evento;
+    }
+
+    private AtendimentoAvaliacao avaliacaoPainel(long conversaId, int nota) {
+        AtendimentoAvaliacao avaliacao = new AtendimentoAvaliacao();
+        avaliacao.setConversaId(conversaId);
+        avaliacao.setNota(nota);
+        return avaliacao;
     }
 }

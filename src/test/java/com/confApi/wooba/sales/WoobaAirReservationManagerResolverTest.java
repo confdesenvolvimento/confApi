@@ -93,11 +93,11 @@ class WoobaAirReservationManagerResolverTest {
         formaManager.setCodgFormaPagto(7);
         formaManager.setNomeFormaPagto("FATURADO");
 
-        when(agenciaApi.findByIdWoobaAgencia(15055)).thenReturn(agenciaManager);
-        when(usuarioApi.consultaUsuarioByLogin("mateus.cwb")).thenReturn(usuarioManager);
+        when(agenciaApi.findByIdWoobaAgenciaParaImportacao(15055)).thenReturn(agenciaManager);
+        when(usuarioApi.consultaUsuarioByLoginParaImportacao("mateus.cwb")).thenReturn(usuarioManager);
         when(companhiaAereaApi.findByIataCia("LX")).thenReturn(companhiaManager);
-        when(aeroportoService.findAeroportoByIata("LDB")).thenReturn(aeroportoLdb);
-        when(aeroportoService.findAeroportoByIata("GRU")).thenReturn(aeroportoGru);
+        when(aeroportoService.findAeroportoByIataParaImportacao("LDB")).thenReturn(aeroportoLdb);
+        when(aeroportoService.findAeroportoByIataParaImportacao("GRU")).thenReturn(aeroportoGru);
         when(formaPagamentoApi.findByNomeFormaPagto("FATURADO")).thenReturn(formaManager);
 
         ReservaAereo resolvida = resolver.resolverReferenciasManager(reserva);
@@ -116,12 +116,12 @@ class WoobaAirReservationManagerResolverTest {
         assertEquals(101, resolvida.getTrechos().get(0).getVoos().get(0).getCodgAeroportoOrigem().getCodgAeroporto());
         assertEquals(202, resolvida.getTrechos().get(0).getVoos().get(0).getCodgAeroportoDestino().getCodgAeroporto());
         assertEquals(7, resolvida.getRecebimentos().get(0).getCodgFormaPagto().getCodgFormaPagto());
-        verify(agenciaApi).findByIdWoobaAgencia(15055);
+        verify(agenciaApi).findByIdWoobaAgenciaParaImportacao(15055);
         verify(agenciaApi, never()).findByCodgSistemaBackOffice("600745");
-        verify(usuarioApi).consultaUsuarioByLogin("mateus.cwb");
+        verify(usuarioApi).consultaUsuarioByLoginParaImportacao("mateus.cwb");
         verify(companhiaAereaApi).findByIataCia("LX");
-        verify(aeroportoService).findAeroportoByIata("LDB");
-        verify(aeroportoService).findAeroportoByIata("GRU");
+        verify(aeroportoService).findAeroportoByIataParaImportacao("LDB");
+        verify(aeroportoService).findAeroportoByIataParaImportacao("GRU");
         verify(formaPagamentoApi).findByNomeFormaPagto("FATURADO");
     }
 
