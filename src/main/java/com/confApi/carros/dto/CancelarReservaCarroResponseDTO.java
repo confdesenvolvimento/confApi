@@ -12,4 +12,5 @@ public class CancelarReservaCarroResponseDTO {
     private List<ErrorResponse> error;
     private Object returnMessage;
     private Boolean success;
+    private Boolean pagamentoCancelado;
 }

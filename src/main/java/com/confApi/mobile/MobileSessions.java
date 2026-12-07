@@ -34,6 +34,8 @@ public class MobileSessions {
     static final class Session {
         final String login,device;volatile Instant until;
         final boolean primary;
+        String managerUserToken;
+        final Map<String, MobileCarroTaxa.Cotacao> taxasCarro = new LinkedHashMap<>();
         FirstAccess firstAccess;
         volatile JsonNode profile; volatile boolean contact,revoked;String accessHash,refreshHash,otpHash,contactResetId="";
         Instant accessUntil,otpUntil=Instant.EPOCH,nextSend=Instant.EPOCH;int attempts;
@@ -98,6 +100,7 @@ public class MobileSessions {
         }
         var safe=(ObjectNode)MobileUpstream.sanitized(profile);safe.put("login",login);
         Session session=new Session(login,device,safe,primary);
+        if (primary) session.managerUserToken = profile.path("chaveToken").asText(null);
         if(key!=null){session.publicJwk=key.publicJwk();session.thumbprint=key.thumbprint();session.nonce=randomToken();}
         if (!primary && key != null && safe.path("senhaTemporaria").asInt() == 1) {
             session.firstAccess = eligibleFirstAccess(session, safe);

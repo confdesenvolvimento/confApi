@@ -245,6 +245,30 @@ public class MobileUpstream {
                 Instant.now().getEpochSecond(), settings.alertaTarifaDelegacaoSecret());
         return forward("manager",path,null,method,body,contentType,headers);
     }
+    Response forwardOrcamentoIndividual(String path, String method, byte[] body, String contentType,
+                                        MobileSessions.Session session, String agencia, String unidade) {
+        if (!MobileRoutes.orcamentoIndividual("manager", method, path)) throw new MobileFailure(404, "ROTA_INDISPONIVEL");
+        var headers = identidadeIndividual(session);
+        if (!codigoPositivo(agencia) || unidade != null && !codigoPositivo(unidade)) {
+            throw new MobileFailure(400, "ESCOPO_OPERACAO_INVALIDO");
+        }
+        headers.put("X-Agencia-Id", agencia);
+        if (unidade != null) headers.put("X-Unidade-Id", unidade);
+        return forward("manager", path, null, method, body, contentType, headers);
+    }
+
+    static Map<String, String> identidadeIndividual(MobileSessions.Session session) {
+        String token = session.managerUserToken;
+        if (!session.primary || token == null || token.isBlank()) {
+            throw new MobileFailure(403, "CREDENCIAL_INDIVIDUAL_INDISPONIVEL");
+        }
+        return new HashMap<>(Map.of("X-Usuario-Token", token));
+    }
+
+    static boolean codigoPositivo(String value) {
+        return value != null && value.matches("[1-9][0-9]{0,9}") && Long.parseLong(value) <= Integer.MAX_VALUE;
+    }
+
     private Response forward(String service,String path,String query,String method,byte[] body,String contentType,Map<String,String> headers) {
         try {
             String uri=destination(service)+path+(query==null?"":"?"+query);
@@ -254,7 +278,11 @@ public class MobileUpstream {
             headers.forEach(builder::header);
             var response=http.send(builder.method(method,body.length==0?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofByteArray(body)).build(),HttpResponse.BodyHandlers.ofInputStream());
             if(response.statusCode()>=300&&response.statusCode()<400){response.body().close();throw new MobileFailure(502,"REDIRECIONAMENTO_NAO_PERMITIDO");}
-            if(response.statusCode()==401){response.body().close();throw integrationAuthenticationFailure(credential);}
+            if(response.statusCode()==401){
+                response.body().close();
+                if (headers.containsKey("X-Usuario-Token")) throw new MobileFailure(403,"CREDENCIAL_INDIVIDUAL_INDISPONIVEL");
+                throw integrationAuthenticationFailure(credential);
+            }
             return new Response(response.statusCode(),response.headers().firstValue("Content-Type").orElse("application/octet-stream"),response.body(),publicResponseHeaders(response.headers()));
         } catch(MobileFailure failure){throw failure;}catch(InterruptedException failure){Thread.currentThread().interrupt();throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL");}catch(Exception failure){throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL");}
     }

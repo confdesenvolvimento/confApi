@@ -5,6 +5,7 @@ import com.confApi.confApp.ConfAppService;
 import com.confApi.config.UrlConfig;
 import com.confApi.db.confManager.carro.CarroReservaService;
 import com.confApi.hub.carro.HubCarroClient;
+import com.confApi.hub.telegram.TelegramService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,6 +28,7 @@ import static org.hamcrest.Matchers.containsString;
 class CarroCancelamentoConfirmacaoTest {
     private MockRestServiceServer hubServer, managerServer;
     private MockMvc mvc;
+    private TelegramService telegram;
     private String oldHub, oldManager;
     private static final String REQUEST = "{\"cancelarReservaCarroRequestDTO\":{\"localizador\":\"CAR123\",\"token\":\"selecao-teste\",\"sistema\":{\"nome\":\"MB\"}},\"usuario\":{\"codgUsuario\":42},\"descricaoMotivoCancelamento\":\"Teste de cancelamento\"}";
 
@@ -40,6 +42,8 @@ class CarroCancelamentoConfirmacaoTest {
         var hub = new HubCarroClient(hubRest); ReflectionTestUtils.setField(hub, "confAppService", auth);
         var service = new CarroReservaService(managerRest);
         ReflectionTestUtils.setField(service, "confAppService", auth); ReflectionTestUtils.setField(service, "hubCarroClient", hub);
+        telegram = mock(TelegramService.class);
+        service.telegramService = telegram;
         var controller = new CarrosController(mock(CarrosService.class));
         ReflectionTestUtils.setField(controller, "carroReservaService", service);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -90,8 +94,21 @@ class CarroCancelamentoConfirmacaoTest {
 
     @Test void completaIpAntesDoHubEAtualizaManagerAposConfirmacao() throws Exception {
         hubReturns("[{\"success\":true,\"error\":[]}]", "192.0.2.10"); expectManagerSuccess();
-        cancel(REQUEST, "192.0.2.10").andExpect(status().isOk()).andExpect(jsonPath("$[0].success").value(true));
+        cancel(REQUEST, "192.0.2.10").andExpect(status().isOk()).andExpect(jsonPath("$[0].success").value(true))
+                .andExpect(jsonPath("$[0].pagamentoCancelado").value(true));
         hubServer.verify(); managerServer.verify();
+    }
+
+    @Test void informaPagamentoPendenteSemDesfazerCancelamentoDaReserva() throws Exception {
+        hubReturns("[{\"success\":true}]", "192.0.2.10");
+        managerServer.expect(requestTo("http://manager.test/carroReserva/cancelar"))
+                .andExpect(method(HttpMethod.PUT)).andRespond(withStatus(HttpStatus.ACCEPTED));
+
+        cancel(REQUEST, "192.0.2.10").andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].success").value(true))
+                .andExpect(jsonPath("$[0].pagamentoCancelado").value(false));
+        hubServer.verify();
+        managerServer.verify();
     }
 
     @Test void preservaOrigemPreenchidaPeloGateway() throws Exception {
@@ -104,9 +121,39 @@ class CarroCancelamentoConfirmacaoTest {
     @Test void falhaDePersistenciaInformaQueFornecedorJaCancelou() throws Exception {
         hubReturns("[{\"success\":true}]", "192.0.2.10");
         managerServer.expect(requestTo("http://manager.test/carroReserva/cancelar")).andRespond(withServerError());
+        when(telegram.enviarLogDeErros(any())).thenThrow(new IllegalStateException("Alerta indisponível"));
         cancel(REQUEST, "192.0.2.10").andExpect(status().isOk()).andExpect(jsonPath("$[0].success").value(false))
                 .andExpect(jsonPath("$[0].message", containsString("O fornecedor confirmou o cancelamento")));
         hubServer.verify(); managerServer.verify();
+    }
+
+    @Test void consultaDeReservaCanceladaRegularizaSomenteOPagamentoPendente() throws Exception {
+        String anterior = """
+                {"codgReservaCarro":10,"carroReserva":{"localizadorSistema":"CAR123",
+                  "statusReserva":2,"statusPagamentoFornecedor":2,"statusPagamentoCliente":2,
+                  "recebimentos":[{"codgRecebimento":99,"status":1}]}}
+                """;
+        String posterior = anterior.replace("\"status\":1", "\"status\":0");
+        managerServer.expect(requestTo("http://manager.test/carroReserva/detalheByLocalizador/CAR123"))
+                .andExpect(method(HttpMethod.GET)).andRespond(withSuccess(anterior, MediaType.APPLICATION_JSON));
+        hubServer.expect(requestTo("http://hub.test/api/carro/consultarReserva"))
+                .andExpect(method(HttpMethod.POST)).andRespond(withSuccess("""
+                        [{"success":true,"reservaCarro":{"bookingID":"CAR123","bookingStatus":"Cancelled",
+                            "pagamentoStatus":"Cancelled"}}]
+                        """, MediaType.APPLICATION_JSON));
+        managerServer.expect(requestTo("http://manager.test/carroReserva/atualizarStatusFornecedor"))
+                .andExpect(method(HttpMethod.PUT)).andExpect(MockRestRequestMatchers.jsonPath("$.statusReserva").value(2))
+                .andExpect(MockRestRequestMatchers.jsonPath("$.statusPagamentoCliente").doesNotExist())
+                .andRespond(withNoContent());
+        managerServer.expect(requestTo("http://manager.test/carroReserva/detalhe/10"))
+                .andExpect(method(HttpMethod.GET)).andRespond(withSuccess(posterior, MediaType.APPLICATION_JSON));
+
+        mvc.perform(post("/v1/carro/consultarReserva").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"localizador\":\"CAR123\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.reserva.carroReserva.recebimentos[0].status").value(0));
+        hubServer.verify();
+        managerServer.verify();
     }
 
     @Test void reservaSemLocalizadorNaoAcionaFornecedorOuManager() throws Exception {

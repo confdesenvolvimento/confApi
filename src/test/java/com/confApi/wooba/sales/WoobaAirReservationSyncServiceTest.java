@@ -303,11 +303,18 @@ class WoobaAirReservationSyncServiceTest {
 
         when(reservaAereoApi.findByLocalizadorCompanhiaParaSincronizacao(eq("ABC123"), any(CompanhiaAerea.class)))
                 .thenReturn(reservaDb, reservaDb);
-        when(recebimentoApi.findByReservaAereoParaSincronizacao(999)).thenReturn(List.of(recebimentoDb));
+        Recebimento rede = recebimento("1234567890", 1);
+        rede.setCodgRecebimento(89);
+        rede.setCodgGatewayCartao(new com.confApi.db.confManager.gatewayCartao.GatewayCartao());
+        rede.setValrCancelado(0.0);
+        when(recebimentoApi.findByReservaAereoParaSincronizacao(999)).thenReturn(List.of(recebimentoDb, rede));
 
         WoobaAirReservationSyncResult result = service.sincronizar(reservaWooba);
 
         assertEquals(1, result.getPagamentosAtualizados());
+        assertEquals(1, rede.getStatus());
+        assertEquals(0.0, rede.getValrCancelado());
+        verify(recebimentoApi, never()).atualizar(eq(89), any());
         ArgumentCaptor<Recebimento> recebimentoCaptor = ArgumentCaptor.forClass(Recebimento.class);
         verify(recebimentoApi).atualizar(eq(88), recebimentoCaptor.capture());
         Recebimento payload = recebimentoCaptor.getValue();

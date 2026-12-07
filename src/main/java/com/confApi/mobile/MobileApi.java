@@ -16,6 +16,10 @@ public class MobileApi {
     private final MobileChatDelegations delegations;
     @org.springframework.beans.factory.annotation.Autowired
     private MobileClientIp clientIp = new MobileClientIp("");
+    @org.springframework.beans.factory.annotation.Autowired
+    private MobileCarroPlano carroPlano;
+    @org.springframework.beans.factory.annotation.Autowired
+    private MobileRodoviario rodoviario;
     public MobileApi(MobileSessions sessions,MobileUpstream upstream,MobileChatDelegations delegations){this.sessions=sessions;this.upstream=upstream;this.delegations=delegations;}
     @GetMapping("/config") public JsonNode config(HttpServletRequest request){sessions.limit("config:"+request.getRemoteAddr(),120,60);return upstream.publicProperties();}
     @PostMapping("/identificar") public Object identify(@RequestBody JsonNode body,HttpServletRequest request){return sessions.start(body.path("login").asText(),null,body.path("deviceId").asText(),request.getRemoteAddr(),body.get("publicJwk"));}
@@ -73,14 +77,23 @@ public class MobileApi {
         if(body.length>0&&(contentType==null||!contentType.toLowerCase(Locale.ROOT).startsWith("application/json"))
             &&!("confapi".equals(service)&&Set.of("v1/ai/stt","v1/ai/sttrequest").contains(path)&&contentType!=null&&contentType.startsWith("multipart/form-data")))throw new MobileFailure(415,"FORMATO_INVALIDO");
         JsonNode consultaAerea = null;
+        MobileCarroTaxa.Taxa taxaCarro = null;
+        String tokenPesquisaCarro = null;
         if(body.length>0&&contentType!=null&&contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
             JsonNode input=MobileUpstream.JSON.readTree(body);MobileRoutes.identity(service,method,path,input,session);
             if ("confapi".equals(service) && "POST".equals(method) && "v1/aereo/carregarReserva".equals(path)) {
                 consultaAerea = input;
             }
+            if ("confapi".equals(service) && "POST".equals(method) && "v1/carro/selecionarCarro".equals(path)
+                    && input instanceof ObjectNode selecao && selecao.hasNonNull("taxaExtra")) {
+                taxaCarro = MobileCarroTaxa.ler(selecao.remove("taxaExtra"));
+                tokenPesquisaCarro = selecao.path("token").asText();
+                body = MobileUpstream.JSON.writeValueAsBytes(selecao);
+            }
             if("confapi".equals(service)&&"POST".equals(method)&&"v1/carro/reservar".equals(path)
                     &&input!=null&&input.path("reservaCarro").isObject()) {
                 // Captura a origem antes do encaminhamento interno, sem confiar em IP enviado pelo app.
+                MobileCarroTaxa.validar(input, session);
                 ((ObjectNode)input.path("reservaCarro")).put("ipEmissao",request.getRemoteAddr());
                 body=MobileUpstream.JSON.writeValueAsBytes(input);
             }
@@ -94,6 +107,29 @@ public class MobileApi {
                 var fixed=MobileUpstream.JSON.createObjectNode();fixed.put("usuarioLogin",upstream.settings.secret("cservice-login"));fixed.put("usuarioSenha",upstream.settings.secret("cservice-password"));fixed.put("usuarioLoginAcesso",session.login);body=MobileUpstream.JSON.writeValueAsBytes(fixed);
             }
         }
+        if ("confapi".equals(service) && "POST".equals(method) && path.matches("v1/carro/[1-9][0-9]{0,9}/plano")) {
+            String agencia = request.getHeader("X-Agencia-Id");
+            if (request.getQueryString() != null || !MobileUpstream.codigoPositivo(agencia)
+                    || !MobileUpstream.codigoPositivo(path.split("/")[2]) || body.length == 0) {
+                throw new MobileFailure(400, "DADOS_INVALIDOS");
+            }
+            var plano = MobileUpstream.JSON.readTree(body);
+            if (plano == null || !plano.isObject()) throw new MobileFailure(400, "DADOS_INVALIDOS");
+            carroPlano.enviar(Integer.parseInt(path.split("/")[2]), Integer.parseInt(agencia), plano, session);
+            return ResponseEntity.noContent().build();
+        }
+        if ("confapi".equals(service) && path.startsWith("v1/rodoviario/")
+                && !Set.of("v1/rodoviario/pesquisar", "v1/rodoviario/mapadeassentos").contains(path)) {
+            String agencia = request.getHeader("X-Agencia-Id");
+            if (request.getQueryString() != null || !MobileUpstream.codigoPositivo(agencia))
+                throw new MobileFailure(400, "ESCOPO_OPERACAO_INVALIDO");
+            try {
+                return rodoviario.operar(path.substring("v1/rodoviario/".length()), Integer.parseInt(agencia), session,
+                        body.length == 0 ? null : MobileUpstream.JSON.readTree(body));
+            } catch (com.confApi.rodoviario.RodoviarioIntegracaoException ex) {
+                return MobileRodoviario.falha(ex);
+            }
+        }
         MobileUpstream.Response response;
         if ("confapi".equals(service) && path.startsWith("v1/chat-confianca/")) {
             String grant=delegations.issue(session,method,path,request.getQueryString(),body);
@@ -103,6 +139,24 @@ public class MobileApi {
             if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
             response=upstream.forwardAlertaTarifa(path,method,body,contentType,session,
                     request.getHeader("X-Agencia-Id"),request.getHeader("X-Unidade-Id"));
+        } else if (MobileRoutes.orcamentoIndividual(service, method, path)) {
+            if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
+            int exportacao = path.indexOf("/exportacao/");
+            String destino = exportacao < 0 ? path : path.substring(0, exportacao);
+            response = upstream.forwardOrcamentoIndividual(destino, method, body, contentType, session,
+                    request.getHeader("X-Agencia-Id"), request.getHeader("X-Unidade-Id"));
+            if (exportacao >= 0 && response.status() == 200) {
+                byte[] material;
+                try (var stream = response.body()) { material = stream.readNBytes(5_000_001); }
+                if (material.length > 5_000_000) throw new MobileFailure(502, "RESPOSTA_EXCEDIDA");
+                JsonNode revisao = MobileUpstream.JSON.readTree(material);
+                String[] partes = destino.split("/");
+                if (revisao == null || !partes[2].equals(revisao.path("orcamentoId").asText())
+                        || !partes[4].equals(revisao.path("revisao").asText())) {
+                    throw new MobileFailure(502, "MATERIAL_INDISPONIVEL");
+                }
+                return MobileOrcamentoArquivo.gerar(revisao, path.substring(exportacao + "/exportacao/".length()));
+            }
         } else response=upstream.forward(service,path,request.getQueryString(),method,body,contentType);
         if(response.status()<200||response.status()>=300) {
             int status=response.status();if(!Set.of(400,401,403,404,405,409,422,429,503).contains(status))status=502;
@@ -116,6 +170,7 @@ public class MobileApi {
             if(bytes.length>20_000_000)throw new MobileFailure(502,"RESPOSTA_EXCEDIDA");
             if(bytes.length==0)return outgoing.build();
             JsonNode result=MobileUpstream.JSON.readTree(bytes);
+            if (taxaCarro != null) MobileCarroTaxa.anotar(result, taxaCarro, tokenPesquisaCarro, session);
             if (consultaAerea != null) {
                 result = MobileReservaAerea.comLocalizadorDaReserva(consultaAerea, result, session, upstream);
             }

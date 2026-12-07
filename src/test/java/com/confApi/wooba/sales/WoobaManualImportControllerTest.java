@@ -2,6 +2,7 @@ package com.confApi.wooba.sales;
 
 import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.dto.WoobaManualImportResponse;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -18,12 +19,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class WoobaManualImportControllerTest {
     private final WoobaManualImportService service = mock(WoobaManualImportService.class);
     private final TelegramErrorAlert telegram = mock(TelegramErrorAlert.class);
+    private final WoobaImportacaoAlertas importacaoAlertas = new WoobaImportacaoAlertas(telegram, new ObjectMapper(), false, 1440);
     private final String url = "/api/wooba/reservas-aereas/importar";
     private final String body = "{\"localizador\":\"JTTOQR\",\"dataCriacao\":\"2026-09-23\"}";
     private final UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken("api.confplus", "", List.of());
 
     private MockMvc mvc(boolean enabled) {
-        return MockMvcBuilders.standaloneSetup(new WoobaManualImportController(service, telegram, enabled, false, "api.confplus")).build();
+        return MockMvcBuilders.standaloneSetup(new WoobaManualImportController(service, importacaoAlertas, enabled, "api.confplus")).build();
     }
 
     @Test void deveExigirAutenticacaoEAcessoTecnico() throws Exception {

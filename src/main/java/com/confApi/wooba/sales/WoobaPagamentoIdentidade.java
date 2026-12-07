@@ -36,6 +36,10 @@ final class WoobaPagamentoIdentidade {
         }
     }
 
+    static boolean pagamentoImportadoDaWooba(Recebimento recebimento) {
+        return scope(recebimento) != null && temIdentidadeForte(recebimento);
+    }
+
     private static String scope(Recebimento recebimento) {
         String origem = campo(recebimento.getMensagem(), "WoobaPaymentScope");
         return "AIR".equals(origem) || "TKT".equals(origem) ? origem : null;
