@@ -119,24 +119,21 @@ public class GeradorPDFApi extends AbstractTransactionServiceApi implements Seri
     }
 
     public void envioCarroPDF(EnvioReservaCarroPDF envioReservaCarroPDF) {
-        System.out.println("envioCarroPDF:: geradorPDFAPI");
+        try { envioCarroPDFConfirmado(envioReservaCarroPDF); }
+        catch (HttpClientErrorException ignored) { /* Compatibilidade com o envio legado. */ }
+    }
+
+    public void envioCarroPDFConfirmado(EnvioReservaCarroPDF envioReservaCarroPDF) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Authorization", "Bearer " + new ConfAppService().token());
 
         HttpEntity<EnvioReservaCarroPDF> requestEntity = new HttpEntity<>(envioReservaCarroPDF, headers);
 
-        ResponseEntity<String> responseEntity = null;
-        try {
-            responseEntity = new RestTemplate().exchange(
-                    UrlConfig.URL_CONFIANCA_EMAIL + urlAPI + "/sendEmailCarroPdf",
-                    HttpMethod.POST, requestEntity, String.class);
-        } catch (HttpClientErrorException ex) {
-            // Comportamento preexistente dos demais produtos.
-        }
-
-        if (responseEntity != null && responseEntity.getStatusCode().is2xxSuccessful()) {
-            // Envio concluído.
+        ResponseEntity<String> response = new RestTemplate().exchange(
+                UrlConfig.URL_CONFIANCA_EMAIL + urlAPI + "/sendEmailCarroPdf", HttpMethod.POST, requestEntity, String.class);
+        if (!response.getStatusCode().is2xxSuccessful()) {
+            throw new org.springframework.web.client.RestClientException("Envio do plano de carro não confirmado.");
         }
     }
 

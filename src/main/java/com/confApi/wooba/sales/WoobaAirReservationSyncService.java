@@ -525,7 +525,9 @@ public class WoobaAirReservationSyncService {
                     + reservaDb.getCodgReservaAereo());
         }
         for (Recebimento recebimento : recebimentos) validarRecebimentoNoContexto(recebimento, reservaDb, true);
-        return new ArrayList<>(recebimentos);
+        return recebimentos.stream()
+                .filter(recebimento -> recebimento.getCodgGatewayCartao() == null)
+                .collect(java.util.stream.Collectors.toList());
     }
 
     private void validarRecebimentoNoContexto(Recebimento recebimento, ReservaAereo reservaDb, boolean persistido) {
@@ -544,7 +546,7 @@ public class WoobaAirReservationSyncService {
                                                 WoobaAirReservationSyncResult result) {
         int atualizados = 0;
         for (Recebimento recebimentoDb : safeList(recebimentosDb)) {
-            if (recebimentoDb == null || recebimentoDb.getCodgRecebimento() == null) {
+            if (!WoobaPagamentoIdentidade.pagamentoImportadoDaWooba(recebimentoDb)) {
                 continue;
             }
 

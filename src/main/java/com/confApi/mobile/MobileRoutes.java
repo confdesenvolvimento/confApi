@@ -30,7 +30,9 @@ final class MobileRoutes {
             "POST v2/aereo/(?:emitir/(?:true|false)|cancelarReservaRequest)",
             "GET v1/hoteis/(?:cidades|pesquisas/[^/]+)",
             "POST v1/hoteis/(?:pesquisar|pesquisas(?:/[^/]+/(?:cancelar|conteudo))?|efetuarReserva|carregarReserva|cancelaHotel)",
-            "POST v1/carro/(?:pesquisar|selecionarCarro|reservar|consultarReserva|cancelarReserva)","GET v1/carro/findAllReservas",
+            "POST v1/carro/(?:pesquisar|selecionarCarro|reservar|consultarReserva|cancelarReserva)","GET v1/carro/findAllReservas","POST v1/carro/[1-9][0-9]{0,9}/plano",
+            "POST v1/rodoviario/(?:pesquisar|mapadeassentos|reservar|sincronizar|consultarReserva|cancelarReserva|plano)",
+            "GET v1/rodoviario/findAllReservas",
             "POST v1/seguro/(?:pesquisar|comprar|carregarReservas|carregarReserva|cancelarReserva)",
             "GET (?:v1/bannerapp/ativos|v1/novidade|manager/textoBase)","POST api/geradorPDF/reservaAereoApp",
             "POST v1/(?:ai/(?:stt|sttrequest|conversation/chat)|ia/assistant/field)",
@@ -39,6 +41,14 @@ final class MobileRoutes {
         "cache",List.of("POST CacheAereo/(?:buscarTarifas|disponibilidadewooba|aereo/melhores-ofertas(?:/ida-volta)?|alerta-tarifa/faixa)","GET cacheHotel/oportunidades(?:/pacotes)?"),
         "cservice",List.of("POST api/token/(?:(?:mobile/)?gerartoken/[^/]+/[0-9]+|mobile/status)"),
         "email",List.of("GET sendSolicitacaoAcesso/[0-9]+"));
+    static boolean orcamentoIndividual(String service, String method, String path) {
+        if (!"manager".equals(service)) return false;
+        return (method + " " + path).matches(
+                "GET api/orcamento/[1-9][0-9]*/materiais(?:-hotel)?(?:/[1-9][0-9]*(?:/exportacao/(?:pdf|png|txt))?)?"
+                + "|POST api/orcamento/[1-9][0-9]*/materiais(?:-hotel)?/(?:preparar|[1-9][0-9]*/escolha)"
+                + "|(?:GET|PUT) api/orcamento-passageiros/[1-9][0-9]*");
+    }
+
     static boolean alertasProprios(String service, String method, String path) {
         return "manager".equals(service) && (("GET".equals(method) && "alertas/meus".equals(path))
                 || ("POST".equals(method) && path.matches("alertas/meus(?:/lote)?"))
@@ -50,7 +60,7 @@ final class MobileRoutes {
         String decoded;
         try{decoded=URLDecoder.decode(path,StandardCharsets.UTF_8);}catch(Exception e){throw new MobileFailure(400,"ROTA_INVALIDA");}
         if(decoded.contains("..")||decoded.contains("\\")||decoded.contains("%")||decoded.chars().anyMatch(Character::isISOControl)||!decoded.equals(path)&&decoded.chars().filter(c->c=='/').count()!=path.chars().filter(c->c=='/').count())throw new MobileFailure(400,"ROTA_INVALIDA");
-        if(ROUTES.getOrDefault(service,List.of()).stream().noneMatch(pattern->(method+" "+path).matches(pattern)))throw new MobileFailure(404,"ROTA_INDISPONIVEL");
+        if(!orcamentoIndividual(service,method,path)&&ROUTES.getOrDefault(service,List.of()).stream().noneMatch(pattern->(method+" "+path).matches(pattern)))throw new MobileFailure(404,"ROTA_INDISPONIVEL");
         if(query!=null&&(query.length()>8000||query.chars().anyMatch(Character::isISOControl)))throw new MobileFailure(400,"CONSULTA_INVALIDA");
     }
     static void identity(String service,String method,String path,JsonNode node,MobileSessions.Session session) {

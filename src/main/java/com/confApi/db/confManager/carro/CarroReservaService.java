@@ -15,6 +15,8 @@ import com.confApi.hub.telegram.dto.MensagemRequest;
 import com.confApi.model.RecebimentoModel;
 import com.confApi.recebimento.PagamentoRedeEmConferencia;
 import com.confApi.recebimento.RecebimentoService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
@@ -29,6 +31,8 @@ import java.util.List;
 
 @Service
 public class CarroReservaService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(CarroReservaService.class);
 
     private final RestTemplate restTemplate;
 
@@ -299,7 +303,8 @@ public class CarroReservaService {
             }
 
             fornecedorConfirmou = true;
-            cancelarReservaNoManager(req);
+            boolean pagamentoCancelado = cancelarReservaNoManager(req);
+            resultadoHub.forEach(resultado -> resultado.setPagamentoCancelado(pagamentoCancelado));
 
             return resultadoHub;
 
@@ -313,7 +318,7 @@ public class CarroReservaService {
         }
     }
 
-    private void cancelarReservaNoManager(CancelarCarroModel req) {
+    private boolean cancelarReservaNoManager(CancelarCarroModel req) {
         CancelamentoCarroRequestDTO dto = new CancelamentoCarroRequestDTO();
 
         dto.setLocalizador(req.getCancelarReservaCarroRequestDTO() != null ? req.getCancelarReservaCarroRequestDTO().getLocalizador() : null);
@@ -330,12 +335,13 @@ public class CarroReservaService {
         HttpEntity<CancelamentoCarroRequestDTO> entity =
                 new HttpEntity<>(dto, headers);
 
-        restTemplate.exchange(
+        var resposta = restTemplate.exchange(
                 UrlConfig.URL_CONFIANCA_MANAGER + "carroReserva/cancelar",
                 HttpMethod.PUT,
                 entity,
                 Void.class
         );
+        return resposta.getStatusCode() == HttpStatus.NO_CONTENT;
     }
 
     private List<CancelarReservaCarroResponseDTO> erroCancelamento(String mensagem) {
@@ -426,13 +432,17 @@ public class CarroReservaService {
             /*
              * 4. Compara status fornecedor x banco.
              */
-            boolean statusDiferente =
-                    statusDiferenteBancoFornecedor(detalheBanco, fornecedorDTO);
-
-            /*
-             * 5. Se diferente, atualiza Manager e recarrega detalhe salvo.
-             */
-            if (statusDiferente) {
+            var reservaBanco = detalheBanco.getCarroReserva();
+            boolean canceladaNoFornecedor = Integer.valueOf(2).equals(fornecedorDTO.getStatusReservaFornecedor());
+            if (canceladaNoFornecedor && !identificaMesmaReserva(reservaFornecedor.getReservaCarro(), reservaBanco)) {
+                return CarroReservaOperacaoResponseDTO.sucesso(detalheBanco, null, false, false);
+            }
+            boolean statusDiferente = statusDiferenteBancoFornecedor(detalheBanco, fornecedorDTO);
+            boolean pagamentoPendente = canceladaNoFornecedor
+                    && (!Integer.valueOf(2).equals(reservaBanco.getStatusPagamentoCliente())
+                        || reservaBanco.getRecebimentos() != null && reservaBanco.getRecebimentos().stream()
+                                .anyMatch(r -> r != null && Integer.valueOf(1).equals(r.getStatus())));
+            if (statusDiferente || pagamentoPendente) {
                 atualizarStatusReservaNoManager(
                         detalheBanco.getCodgReservaCarro(),
                         fornecedorDTO
@@ -623,6 +633,13 @@ public class CarroReservaService {
         return null;
     }
 
+    private boolean identificaMesmaReserva(CarroBookingHub fornecedor, CarroReserva reserva) {
+        String booking = fornecedor.getBookingID();
+        return !isBlank(booking) && (booking.equals(reserva.getLocalizadorSistema())
+                || booking.equals(reserva.getLocalizadorLocadora()))
+                || !isBlank(fornecedor.getVoucher()) && fornecedor.getVoucher().equals(reserva.getVoucher());
+    }
+
     private boolean statusDiferenteBancoFornecedor(CarroReservaDetalheDTO detalheBanco, CarroFornecedorDadosDTO fornecedor) {
         if (detalheBanco == null
                 || detalheBanco.getCarroReserva() == null
@@ -661,13 +678,6 @@ public class CarroReservaService {
         dto.setStatusReserva(fornecedor.getStatusReservaFornecedor());
         dto.setStatusPagamentoFornecedor(fornecedor.getStatusPagamentoFornecedor());
 
-        /*
-         * status_pagamento_cliente é interno.
-         * Só altera para cancelado quando a reserva do fornecedor estiver cancelada.
-         */
-        if (Integer.valueOf(2).equals(fornecedor.getStatusReservaFornecedor())) {
-            dto.setStatusPagamentoCliente(2);
-        }
 
         dto.setBookingStatusFornecedor(fornecedor.getBookingStatus());
         dto.setPagamentoStatusFornecedor(fornecedor.getPagamentoStatus());
@@ -980,6 +990,11 @@ public class CarroReservaService {
         msg.setClasse(this.getClass().getSimpleName());
         msg.setProjeto("CONFAPI");
 
-        telegramService.enviarLogDeErros(msg);
+        try {
+            telegramService.enviarLogDeErros(msg);
+        } catch (RuntimeException falhaDoAlerta) {
+            LOG.warn("{} tipo={} tipoFalhaNotificacao={}", mensagem, e.getClass().getSimpleName(),
+                    falhaDoAlerta.getClass().getSimpleName());
+        }
     }
 }
