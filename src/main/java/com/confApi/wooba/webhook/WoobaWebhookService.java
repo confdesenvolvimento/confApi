@@ -1,12 +1,9 @@
 package com.confApi.wooba.webhook;
 
 import com.confApi.db.confManager.reservaAereo.ReservaAereo;
-import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.WoobaAirReservationSyncResult;
 import com.confApi.wooba.sales.WoobaAirReservationService;
 import com.confApi.wooba.sales.WoobaCampoAusenteException;
-import com.confApi.wooba.sales.WoobaImportacaoAlertas;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -26,17 +23,8 @@ public class WoobaWebhookService {
     private static final Logger LOG = Logger.getLogger(WoobaWebhookService.class.getName());
     private final WoobaAirReservationService airReservationService;
 
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
-
-    @Autowired
-    private WoobaImportacaoAlertas importacaoAlertas;
-
     @Value("${wooba.webhook.trace.enabled:false}")
     private boolean traceEnabled;
-
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled = true;
 
     @Value("${wooba.webhook.log.enabled:false}")
     private boolean webhookLogEnabled;
@@ -56,7 +44,7 @@ public class WoobaWebhookService {
 
     public WoobaWebhookResponse processar(WoobaWebhookRequest request) {
         if (!salesWebhookEnabled) {
-            alertarEvento("Webhook Wooba /sales recebido, mas processamento esta desabilitado por parametro. "
+            rastrear("Webhook Wooba /sales recebido, mas processamento esta desabilitado por parametro. "
                     + resumo(request));
             return WoobaWebhookResponse.disabled(
                     request,
@@ -65,7 +53,7 @@ public class WoobaWebhookService {
         }
 
         validarPayload(request);
-        alertarEvento("Webhook Wooba payload validado. " + request.resumo());
+        rastrear("Webhook Wooba payload validado. " + request.resumo());
 
         Optional<WoobaTransactionType> transactionType =
                 WoobaTransactionType.fromCode(request.getTransactionType());
@@ -76,18 +64,13 @@ public class WoobaWebhookService {
                     "Webhook Wooba recebido com tipo de transacao desconhecido. Payload: {0}",
                     request
             );
-            if (importacaoAlertas != null) {
-                importacaoAlertas.aviso(this, request.getLocator(), "Tipo de transacao Wooba nao mapeado ("
-                        + request.getTransactionType() + ").");
-            }
-            alertarEvento("Webhook Wooba ignorado por tipo desconhecido. " + request.resumo());
             return WoobaWebhookResponse.ignored(request, "Tipo de transacao Wooba nao mapeado.");
         }
 
         if (!isReservaAerea(request, transactionType.get())) {
             logInfo("Webhook Wooba recebido e ignorado por nao ser reserva aerea. Tipo: {0}, UniqueId: {1}",
                     new Object[]{transactionType.get().getDescription(), request.getUniqueId()});
-            alertarEvento("Webhook Wooba ignorado por nao ser aereo. " + request.resumo());
+            rastrear("Webhook Wooba ignorado por nao ser aereo. " + request.resumo());
             return WoobaWebhookResponse.ignored(request, "Evento recebido, mas ainda nao processado para este produto.");
         }
 
@@ -129,7 +112,7 @@ public class WoobaWebhookService {
 
     private void processarReservaAerea(WoobaWebhookRequest request) {
         LocalDateTime lastUpdate = parseLastUpdate(request.getLastUpdate());
-        alertarEvento("Webhook Wooba aereo iniciado. " + request.resumo()
+        rastrear("Webhook Wooba aereo iniciado. " + request.resumo()
                 + ", LastUpdateConvertido=" + lastUpdate);
         WoobaAirReservationSyncResult syncResult = airReservationService.processarWebhook(request);
         ReservaAereo reservaAereo = syncResult.getReserva();
@@ -146,7 +129,7 @@ public class WoobaWebhookService {
                         reservaAereo != null && reservaAereo.getPassageiros() != null ? reservaAereo.getPassageiros().size() : 0,
                         reservaAereo != null && reservaAereo.getTrechos() != null ? reservaAereo.getTrechos().size() : 0
                 });
-        alertarEvento("Webhook Wooba aereo finalizado. " + request.resumo()
+        rastrear("Webhook Wooba aereo finalizado. " + request.resumo()
                 + ", Action=" + syncResult.getAction()
                 + ", Reason=" + safe(syncResult.getReason())
                 + ", Created=" + syncResult.isCreated()
@@ -189,9 +172,9 @@ public class WoobaWebhookService {
         return value == null || value.trim().isEmpty();
     }
 
-    private void alertarEvento(String mensagem) {
-        if (telegramEnabled && traceEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, "[TRACE] " + mensagem);
+    private void rastrear(String mensagem) {
+        if (traceEnabled) {
+            LOG.info(mensagem);
         }
     }
 

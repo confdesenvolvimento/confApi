@@ -8,24 +8,30 @@ import com.confApi.wooba.sales.WoobaCampoAusenteException;
 import com.confApi.wooba.sales.WoobaImportacaoAlertas;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class WoobaWebhookServiceTest {
 
     private final WoobaAirReservationService airReservationService = mock(WoobaAirReservationService.class);
     private final WoobaWebhookService service = new WoobaWebhookService(airReservationService);
+    private final TelegramErrorAlert telegram = mock(TelegramErrorAlert.class);
 
     @Test
-    void processarDeveAceitarReservaAerea() {
+    void processarDeveAceitarReservaAereaSemEnviarTelegram() {
         when(airReservationService.processarWebhook(any())).thenReturn(WoobaAirReservationSyncResult.processed(new ReservaAereo()));
 
         WoobaWebhookRequest request = new WoobaWebhookRequest();
@@ -37,13 +43,16 @@ class WoobaWebhookServiceTest {
         request.setLocator("FYVGWW");
         request.setLastUpdate("2022-03-04T18:24:38.457");
 
-        WoobaWebhookResponse response = service.processar(request);
+        var http = controllerComRastreio().receberSales(request);
+        WoobaWebhookResponse response = http.getBody();
 
+        assertEquals(HttpStatus.OK, http.getStatusCode());
         assertEquals("RECEIVED", response.getStatus());
         assertTrue(response.getAccepted());
         assertTrue(response.getAirReservation());
         assertEquals("AIR-DE9F11CB-8A50-4BF0-8AFD-FE010D8DB63C", response.getUniqueId());
         verify(airReservationService).processarWebhook(request);
+        verifyNoInteractions(telegram);
     }
 
     @Test
@@ -111,24 +120,19 @@ class WoobaWebhookServiceTest {
     }
 
     @Test
-    void naoDeveEnviarTelegramQuandoIntegracaoWoobaEstiverComTelegramDesabilitado() {
-        TelegramErrorAlert telegramErrorAlert = mock(TelegramErrorAlert.class);
-        ReflectionTestUtils.setField(service, "telegramErrorAlert", telegramErrorAlert);
-        ReflectionTestUtils.setField(service, "telegramEnabled", false);
-        ReflectionTestUtils.setField(service, "importacaoAlertas",
-                new WoobaImportacaoAlertas(telegramErrorAlert, new ObjectMapper(), false, 1440));
-
+    void deveIgnorarTipoDesconhecidoSemEnviarTelegram() {
         WoobaWebhookRequest request = new WoobaWebhookRequest();
         request.setApi("Travellink-ApiSales");
         request.setTransactionType(999);
         request.setTransactionTypeDescription("ProdutoNaoMapeado");
         request.setUniqueId("XXX-123");
 
-        WoobaWebhookResponse response = service.processar(request);
+        var http = controllerComRastreio().receberSales(request);
 
-        assertEquals("IGNORED", response.getStatus());
-        verify(telegramErrorAlert, never()).enviar(any(Object.class), any(String.class));
-        verify(telegramErrorAlert, never()).enviar(any(Object.class), any(String.class), any(Exception.class));
+        assertEquals(HttpStatus.OK, http.getStatusCode());
+        assertEquals("IGNORED", http.getBody().getStatus());
+        verify(airReservationService, never()).processarWebhook(any());
+        verifyNoInteractions(telegram);
     }
 
     @Test
@@ -162,5 +166,30 @@ class WoobaWebhookServiceTest {
         WoobaCampoAusenteException erro = assertThrows(WoobaCampoAusenteException.class, () -> service.processar(request));
         assertEquals("FYVGWW", erro.getLocalizador());
         assertEquals("UniqueId", erro.getCampo());
+    }
+
+    @Test
+    void deveEnviarUmAlertaComLocalizadorECampoParaErroRepetido() {
+        when(telegram.tentarEnviar(any(), any(), isNull())).thenReturn(true);
+        WoobaWebhookController controller = controllerComRastreio();
+
+        WoobaWebhookRequest request = new WoobaWebhookRequest();
+        request.setApi("Travellink-ApiSales");
+        request.setTransactionType(1);
+        request.setLocator("FYVGWW");
+
+        assertEquals(HttpStatus.BAD_REQUEST, controller.receberSales(request).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, controller.receberSales(request).getStatusCode());
+
+        verify(telegram).tentarEnviar(any(), eq("Localizador FYVGWW: campo UniqueId não existe."), isNull());
+        verifyNoMoreInteractions(telegram);
+    }
+
+    private WoobaWebhookController controllerComRastreio() {
+        var alertas = new WoobaImportacaoAlertas(telegram, new ObjectMapper(), true, 1440);
+        var controller = new WoobaWebhookController(service, airReservationService, alertas);
+        ReflectionTestUtils.setField(service, "traceEnabled", true);
+        ReflectionTestUtils.setField(controller, "traceEnabled", true);
+        return controller;
     }
 }

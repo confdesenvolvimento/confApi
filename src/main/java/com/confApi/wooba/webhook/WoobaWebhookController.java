@@ -4,7 +4,6 @@ import com.confApi.wooba.sales.WoobaAirReservationService;
 import com.confApi.wooba.sales.WoobaAirReservationSyncResult;
 import com.confApi.wooba.sales.WoobaImportacaoAlertas;
 import com.confApi.wooba.sales.dto.WoobaSalesDetailsResponse;
-import com.confApi.util.TelegramErrorAlert;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,22 +23,16 @@ public class WoobaWebhookController {
     private static final Logger LOG = Logger.getLogger(WoobaWebhookController.class.getName());
     private final WoobaWebhookService woobaWebhookService;
     private final WoobaAirReservationService airReservationService;
-    private final TelegramErrorAlert telegramErrorAlert;
     private final WoobaImportacaoAlertas importacaoAlertas;
 
     @Value("${wooba.webhook.trace.enabled:false}")
     private boolean traceEnabled;
 
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled = true;
-
     public WoobaWebhookController(WoobaWebhookService woobaWebhookService,
                                   WoobaAirReservationService airReservationService,
-                                  TelegramErrorAlert telegramErrorAlert,
                                   WoobaImportacaoAlertas importacaoAlertas) {
         this.woobaWebhookService = woobaWebhookService;
         this.airReservationService = airReservationService;
-        this.telegramErrorAlert = telegramErrorAlert;
         this.importacaoAlertas = importacaoAlertas;
     }
 
@@ -103,8 +96,8 @@ public class WoobaWebhookController {
     }
 
     private void rastrear(String mensagem) {
-        if (telegramEnabled && traceEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, "[TRACE] " + mensagem);
+        if (traceEnabled) {
+            LOG.info(mensagem);
         }
     }
 

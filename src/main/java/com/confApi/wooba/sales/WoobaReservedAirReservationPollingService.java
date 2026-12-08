@@ -1,6 +1,5 @@
 package com.confApi.wooba.sales;
 
-import com.confApi.util.TelegramErrorAlert;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -45,14 +44,8 @@ public class WoobaReservedAirReservationPollingService {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final Map<String, OffsetDateTime> processadosRecentemente = new ConcurrentHashMap<>();
 
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
-
     @Autowired
     private WoobaImportacaoAlertas importacaoAlertas;
-
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled = true;
 
     public WoobaReservedAirReservationPollingService(WoobaSalesClient woobaSalesClient,
                                                      WoobaSalesProperties properties,
@@ -326,8 +319,8 @@ public class WoobaReservedAirReservationPollingService {
     }
 
     private void rastrear(String mensagem) {
-        if (telegramEnabled && traceEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, "[TRACE] " + mensagem);
+        if (traceEnabled) {
+            LOG.info(mensagem);
         }
     }
 

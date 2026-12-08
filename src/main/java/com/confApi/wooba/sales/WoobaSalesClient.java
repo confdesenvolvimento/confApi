@@ -1,6 +1,5 @@
 package com.confApi.wooba.sales;
 
-import com.confApi.util.TelegramErrorAlert;
 import com.confApi.wooba.sales.dto.WoobaSalesAccessCredentials;
 import com.confApi.wooba.sales.dto.WoobaSalesCompanyCredentials;
 import com.confApi.wooba.sales.dto.WoobaSalesDetailsRequest;
@@ -8,7 +7,6 @@ import com.confApi.wooba.sales.dto.WoobaSalesDetailsResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -19,28 +17,20 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
-import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
-import java.util.Base64;
 import java.util.Collections;
+import java.util.logging.Logger;
 
 @Component
 public class WoobaSalesClient {
 
-    private static final DateTimeFormatter ACCESS_CODE_DATE_FORMAT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final Logger LOG = Logger.getLogger(WoobaSalesClient.class.getName());
 
     private final RestTemplate restTemplate;
     private final WoobaSalesProperties properties;
     private final WoobaDeveloperAccessCodeGenerator developerAccessCodeGenerator;
 
-    @Autowired(required = false)
-    private TelegramErrorAlert telegramErrorAlert;
-
     @Value("${wooba.webhook.trace.enabled:false}")
     private boolean traceEnabled;
-
-    @Value("${wooba.telegram.enabled:true}")
-    private boolean telegramEnabled = true;
 
     public WoobaSalesClient(RestTemplate restTemplate,
                             WoobaSalesProperties properties,
@@ -70,8 +60,9 @@ public class WoobaSalesClient {
         );
 
         HttpHeaders headers = headers();
-        String contexto = contextoRequestWooba(url, "UniqueId", transactionUniqueId, headers);
-        rastrear("Chamando Wooba Sales details. " + contexto);
+        if (traceEnabled) {
+            LOG.info("Chamando Wooba Sales details. UniqueId=" + transactionUniqueId);
+        }
 
         ResponseEntity<WoobaSalesDetailsResponse> response = restTemplate.exchange(
                 url, HttpMethod.POST, new HttpEntity<>(request, headers), WoobaSalesDetailsResponse.class);
@@ -97,8 +88,9 @@ public class WoobaSalesClient {
                 .toUriString();
 
         HttpHeaders headers = headers();
-        String contexto = contextoRequestWooba(url, "Endpoint", "sales/list", headers);
-        rastrear("Chamando Wooba Sales list. " + contexto);
+        if (traceEnabled) {
+            LOG.info("Chamando Wooba Sales list.");
+        }
 
         ResponseEntity<JsonNode> response = restTemplate.exchange(
                 url, HttpMethod.POST, new HttpEntity<>(prepararListRequest(request), headers), JsonNode.class);
@@ -176,66 +168,5 @@ public class WoobaSalesClient {
 
     private boolean isBlank(String value) {
         return value == null || value.trim().isEmpty();
-    }
-
-    private String contextoRequestWooba(String url, String tipoReferencia, String referencia, HttpHeaders headers) {
-        String developerAccessCode = headers.getFirst(properties.getDeveloperAccessCodeHeaderName());
-        return "Url=" + safe(url)
-                + ", " + safe(tipoReferencia) + "=" + safe(referencia)
-                + ", Identifier=" + mascarar(properties.getIdentifier())
-                + ", PasswordConfigurado=" + booleano(!isBlank(properties.getPassword()))
-                + ", Offset=" + safe(properties.getOffset())
-                + ", DeveloperTokenHeader=" + safe(properties.getDeveloperTokenHeaderName())
-                + ", DeveloperTokenConfigurado=" + booleano(!isBlank(headers.getFirst(properties.getDeveloperTokenHeaderName())))
-                + ", DeveloperToken=" + mascarar(properties.getDeveloperToken())
-                + ", DeveloperAccessCodeHeader=" + safe(properties.getDeveloperAccessCodeHeaderName())
-                + ", DeveloperAccessCodeOrigem=" + (isBlank(properties.getDeveloperAccessCode()) ? "GERADO" : "CONFIGURADO")
-                + ", DeveloperAccessCodeData=" + LocalDate.now().format(ACCESS_CODE_DATE_FORMAT)
-                + ", DeveloperAccessCodeTamanho=" + tamanho(developerAccessCode)
-                + ", DeveloperAccessCodeBytes=" + tamanhoBase64(developerAccessCode);
-    }
-
-    private void rastrear(String mensagem) {
-        if (telegramEnabled && traceEnabled && telegramErrorAlert != null) {
-            telegramErrorAlert.enviar(this, "[TRACE] " + mensagem);
-        }
-    }
-
-    private String mascarar(String value) {
-        if (isBlank(value)) {
-            return "nao-configurado";
-        }
-
-        String trimmed = value.trim();
-        int length = trimmed.length();
-        if (length <= 4) {
-            return "****";
-        }
-
-        return "****" + trimmed.substring(length - 4);
-    }
-
-    private int tamanho(String value) {
-        return value == null ? 0 : value.length();
-    }
-
-    private String tamanhoBase64(String value) {
-        if (isBlank(value)) {
-            return "0";
-        }
-
-        try {
-            return String.valueOf(Base64.getDecoder().decode(value).length);
-        } catch (IllegalArgumentException ex) {
-            return "base64-invalido";
-        }
-    }
-
-    private String booleano(boolean value) {
-        return value ? "sim" : "nao";
-    }
-
-    private String safe(String value) {
-        return value == null ? "null" : value;
     }
 }
