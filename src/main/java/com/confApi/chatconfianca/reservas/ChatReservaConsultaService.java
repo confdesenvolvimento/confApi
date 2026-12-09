@@ -67,7 +67,7 @@ public class ChatReservaConsultaService {
             if (!reservaUnica) pagina.getReservas().forEach(r -> r.setActions(List.of()));
             List<ChatActionDTO> actions=acoes==null||!reservaUnica?List.of():acoes.acoesParaConsulta(pagina.getReservas());
             return responder(resposta,pagina.getTotalReservas()==0?"SEM_RESULTADO":"DADOS_CONSULTADOS",estado,actions,
-                    pagina,ampliada,pedido.filtros());
+                    pagina,ampliada,pedido);
         } catch(Exception ex) {
             // Nao confundir falha/404/schema invalido com ausencia de reservas nem expor payload/PII.
             java.util.logging.Logger.getLogger(getClass().getName()).warning("CONSULTA_RESERVAS_ERRO tipo="+ex.getClass().getSimpleName());
@@ -95,7 +95,7 @@ public class ChatReservaConsultaService {
         return responder(texto,status,estado,actions,null,false,null);
     }
     private ChatResponseDTO responder(String texto,String status,ReservaConsultaEstado estado,List<ChatActionDTO> actions,
-            ReservaConsultaPagina pagina,boolean ampliada,ReservaConsultaFiltros solicitados) {
+            ReservaConsultaPagina pagina,boolean ampliada,ChatReservaConsultaParser.Pedido pedido) {
         try {
             var json=mapper.createObjectNode();json.put("schema","chat.reservas-consulta.v1");
             json.put("statusConsulta",status);json.put("resultadoTarefa",status);
@@ -103,7 +103,9 @@ public class ChatReservaConsultaService {
             if(pagina!=null){json.put("totalReservas",pagina.getTotalReservas());json.put("totalLocalizadores",pagina.getTotalLocalizadores());
                 json.put("page",pagina.getPage());json.put("size",pagina.getSize());json.put("hasNext",pagina.isHasNext());
                 json.put("criterioContagem",pagina.getCriterioContagem());json.put("buscaAmpliada",ampliada);
-                json.set("filtrosSolicitados",mapper.valueToTree(solicitados));}
+                json.set("filtrosSolicitados",mapper.valueToTree(pedido.filtros()));
+                if ("LISTA".equals(pedido.foco()) && !pagina.getReservas().isEmpty()) json.put("apresentacao", "lista");
+            }
             return new ChatResponseDTO(null,texto,List.of(),null,List.of("aereo.consulta_reservas"),
                     List.of(new ChatMessageDTO("system",mapper.writeValueAsString(json))),actions);
         }catch(Exception ex){throw new IllegalStateException("Falha ao preparar resposta da consulta de reservas.",ex);}

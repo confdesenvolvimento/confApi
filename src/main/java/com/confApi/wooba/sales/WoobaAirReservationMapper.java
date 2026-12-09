@@ -266,7 +266,8 @@ public class WoobaAirReservationMapper {
         }
 
         String normalized = woobaPaymentFormDescription.trim();
-        if ("Invoice".equalsIgnoreCase(normalized) || "InvoicedPayment".equalsIgnoreCase(normalized)) {
+        if ("Invoice".equalsIgnoreCase(normalized) || "InvoicedPayment".equalsIgnoreCase(normalized)
+                || "Credit".equalsIgnoreCase(normalized)) {
             return "FATURADO";
         }
         if ("CreditCard".equalsIgnoreCase(normalized) || "Credit Card".equalsIgnoreCase(normalized)) {
