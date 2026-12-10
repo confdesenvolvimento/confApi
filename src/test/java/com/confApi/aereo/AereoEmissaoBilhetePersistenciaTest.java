@@ -74,6 +74,74 @@ class AereoEmissaoBilhetePersistenciaTest {
         assertNull(client.emitir(entrada,false).getMsg()); server.verify();
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {2, 30, 35})
+    void normalizaCartaoWoobaDoAppNoHubENoRecebimento(int codigoEnviado) throws Exception {
+        preencherCartaoDoApp(codigoEnviado);
+        server.expect(requestTo("http://fixture/hub/api/aereo/emitir"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.formaDePagamento").value(2))
+                .andExpect(jsonPath("$.bandeiraCartao").value("VI"))
+                .andExpect(jsonPath("$.numeroCartao").value("4111111111111111"))
+                .andExpect(jsonPath("$.parcelas").value(2))
+                .andRespond(withSuccess(retornoEmissao, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://fixture/hub/api/aereo/consultar"))
+                .andRespond(withSuccess("{\"reservas\":[{\"localizador\":\"ABC123\"}]}", MediaType.APPLICATION_JSON));
+
+        String bilhetes = "[" + BILHETE + "]";
+        releitura(reservaJson(1, bilhetes));
+        releitura(reservaJson(1, bilhetes));
+        marcarEmitida();
+        releitura(reservaJson(3, bilhetes));
+        server.expect(requestTo(BASE + "notificacao?tipo=Exclusivo"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(BASE + "recebimento/Wooba?autorizacao=false"))
+                .andExpect(jsonPath("$.codgFormaPagto.codgFormaPagto").value(2))
+                .andRespond(withSuccess());
+
+        assertNull(client.emitir(entrada, false).getMsg());
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 70})
+    void preservaFormaSemDadosDeCartao(int codigoEnviado) {
+        entrada.setFormaPagamentoSelecionada(new FormaPagamentoModel(codigoEnviado));
+        entrada.setRecebimento(new RecebimentoModel());
+        entrada.getRecebimento().setCartaoSelecionado(new CartaoModel());
+        conferirFormaSemConfirmarEmissao(codigoEnviado, false);
+    }
+
+    @Test
+    void preservaContratoDaEmissaoPorLink() throws Exception {
+        preencherCartaoDoApp(35);
+        conferirFormaSemConfirmarEmissao(35, true);
+    }
+
+    private void preencherCartaoDoApp(int codigoEnviado) throws Exception {
+        new com.fasterxml.jackson.databind.ObjectMapper().readerForUpdating(entrada).readValue("""
+                {"formaPagamentoSelecionada":{"codgFormaPagto":%1$d},
+                 "recebimento":{"codgFormaPagamento":%1$d,"formaDePagamento":{"codgFormaPagto":%1$d},
+                   "cartaoSelecionado":{"siglaBandeira":"VI","numeroCartao":"4111111111111111",
+                     "codgSegurancaCartao":"123","titularBandeira":"TITULAR TESTE","validadeCartao":"04/28",
+                     "quantidadeParcelas":"2","parcelasCartao":[{"numeroDaParcela":2}],
+                     "parcelaSelecionada":{"numeroDaParcela":2}},
+                   "valorPagamento":100,"statusRecebimento":1}}
+                """.formatted(codigoEnviado));
+    }
+
+    private void conferirFormaSemConfirmarEmissao(int codigoEsperado, boolean link) {
+        server.expect(requestTo("http://fixture/hub/api/aereo/emitir"))
+                .andExpect(jsonPath("$.formaDePagamento").value(codigoEsperado))
+                .andRespond(withSuccess(retornoEmissao, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://fixture/hub/api/aereo/consultar"))
+                .andRespond(withSuccess("{\"reservas\":[]}", MediaType.APPLICATION_JSON));
+
+        assertNotNull(client.emitir(entrada, link).getMsg());
+        server.verify();
+    }
+
+
     @Test void naoNotificaQuandoManagerNaoConfirmouStatusEmitida() {
         iniciar(1, "[]");
         gravar(HttpStatus.CREATED);

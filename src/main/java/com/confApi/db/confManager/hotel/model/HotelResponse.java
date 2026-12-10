@@ -133,7 +133,8 @@ public class HotelResponse implements Serializable {
 
     public HotelResponse(ReservaHotel reservaHotel) {
         this.codigoHotelSistema = null;
-        this.categoria = (int) Math.round(reservaHotel.getCodgHotel().getEstrela());
+        Double estrelas = reservaHotel.getCodgHotel().getEstrela();
+        this.categoria = estrelas == null ? null : (int) Math.round(estrelas);
         this.descricaoCategoria = null;
         this.classeSistema = reservaHotel.getCodgSistema().getNomeSistema();
         this.nomeSistema = reservaHotel.getCodgSistema().getNomeSistema();
@@ -154,7 +155,8 @@ public class HotelResponse implements Serializable {
         this.estado = null;
         this.bairro = null;
         this.descricaoCategoriaCurta = null;
-        this.cidade = reservaHotel.getCodgHotel().getCodgCidade().getNomeCidade();
+        this.cidade = reservaHotel.getCodgHotel().getCodgCidade() == null
+                ? null : reservaHotel.getCodgHotel().getCodgCidade().getNomeCidade();
         this.codigoCidade = null;
         this.pais = null;
         this.localizacao = null;
@@ -183,12 +185,22 @@ public class HotelResponse implements Serializable {
             this.acomodacoes.add(hotelAcomodacao);
         }
 
-        this.latitude = Float.parseFloat(reservaHotel.getCodgHotel().getLatitude());
-        this.longitude = Float.parseFloat(reservaHotel.getCodgHotel().getLongitude());
+        this.latitude = coordenada(reservaHotel.getCodgHotel().getLatitude());
+        this.longitude = coordenada(reservaHotel.getCodgHotel().getLongitude());
 
     }
 
     public HotelResponse() {
+    }
+
+    private static Float coordenada(String valor) {
+        if (valor == null || valor.isBlank()) return null;
+        try {
+            float numero = Float.parseFloat(valor);
+            return Float.isFinite(numero) ? numero : null;
+        } catch (NumberFormatException ignorada) {
+            return null;
+        }
     }
 
 }

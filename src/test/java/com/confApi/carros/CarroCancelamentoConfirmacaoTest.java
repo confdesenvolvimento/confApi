@@ -123,8 +123,31 @@ class CarroCancelamentoConfirmacaoTest {
         managerServer.expect(requestTo("http://manager.test/carroReserva/cancelar")).andRespond(withServerError());
         when(telegram.enviarLogDeErros(any())).thenThrow(new IllegalStateException("Alerta indisponível"));
         cancel(REQUEST, "192.0.2.10").andExpect(status().isOk()).andExpect(jsonPath("$[0].success").value(false))
+                .andExpect(jsonPath("$[0].fornecedorConfirmou").value(true))
                 .andExpect(jsonPath("$[0].message", containsString("O fornecedor confirmou o cancelamento")));
         hubServer.verify(); managerServer.verify();
+    }
+
+    @Test void consultaPreservaCancelamentoDaLocadoraQuandoManagerNaoSincroniza() throws Exception {
+        managerServer.expect(requestTo("http://manager.test/carroReserva/detalheByLocalizador/CAR123"))
+                .andRespond(withSuccess("""
+                        {"codgReservaCarro":10,"carroReserva":{"localizadorSistema":"CAR123","statusReserva":1}}
+                        """, MediaType.APPLICATION_JSON));
+        hubServer.expect(requestTo("http://hub.test/api/carro/consultarReserva"))
+                .andRespond(withSuccess("""
+                        [{"success":true,"reservaCarro":{"bookingID":"CAR123","bookingStatus":"Cancelled"}}]
+                        """, MediaType.APPLICATION_JSON));
+        managerServer.expect(requestTo("http://manager.test/carroReserva/atualizarStatusFornecedor"))
+                .andExpect(method(HttpMethod.PUT)).andRespond(withServerError());
+
+        mvc.perform(post("/v1/carro/consultarReserva").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"localizador\":\"CAR123\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.reserva.carroReserva.statusReserva").value(1))
+                .andExpect(jsonPath("$.fornecedor.statusReservaFornecedor").value(2))
+                .andExpect(jsonPath("$.mergeExecutado").value(false));
+        hubServer.verify();
+        managerServer.verify();
     }
 
     @Test void consultaDeReservaCanceladaRegularizaSomenteOPagamentoPendente() throws Exception {

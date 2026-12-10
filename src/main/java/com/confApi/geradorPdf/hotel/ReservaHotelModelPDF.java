@@ -66,6 +66,10 @@ public class ReservaHotelModelPDF implements Serializable {
     }
 
     public ReservaHotelModelPDF(ReservaHotelModel reservaHotel) {
+        this(reservaHotel, new AgenciaApi().findCodgAgencia(reservaHotel.getCodgAgencia()));
+    }
+
+    public ReservaHotelModelPDF(ReservaHotelModel reservaHotel, Agencia agencia) {
         this.codgReservaHotelDB = null;
         this.codgHotel = reservaHotel.getCodgHotel();
         this.usuarioCriacao = reservaHotel.getCodgUsuarioCriacao().getNomeCompleto();
@@ -79,7 +83,7 @@ public class ReservaHotelModelPDF implements Serializable {
         this.localizador = reservaHotel.getLocalizador();
         this.status = reservaHotel.getStatus();
         this.codgAgencia = reservaHotel.getCodgAgencia();
-        this.agencia = new AgenciaApi().findCodgAgencia(reservaHotel.getCodgAgencia());
+        this.agencia = agencia;
         this.descricaMotivoCancelamento = reservaHotel.getDescricaoMotivoCancelamento();
         this.usuarioCancelamento = reservaHotel.getUsuarioCancelamento();
         this.descricaoRegraCancelamento = reservaHotel.getDescricaoRegraCancelamento();

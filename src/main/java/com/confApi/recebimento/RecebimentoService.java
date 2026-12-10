@@ -34,8 +34,7 @@ public class RecebimentoService {
 
     public Recebimento criarRecebimento(SeguroCompraModel req) {
         if (req == null || req.getRecebimento() == null) return null;
-        String sistemaNome = req.getSistema() != null ? req.getSistema().getNomeSistema() : "Hero";
-        return criarRecebimento(new Recebimento(req.getRecebimento()), sistemaNome, false);
+        return criarRecebimento(new Recebimento(req.getRecebimento()), "SEGURO", false);
     }
 
     public Recebimento criarRecebimento(CarroCompraModel req) {

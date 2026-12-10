@@ -91,6 +91,23 @@ class RodoviarioReservaServiceTest {
         expectManager("rodoviario/destinos?codgSistema=9&page=0&size=100", HttpMethod.GET)
                 .andRespond(withSuccess("{\"content\":[{\"codgVinculoCidadeSistema\":11,\"codgDestinoSistema\":\"ROD_1\"},{\"codgVinculoCidadeSistema\":22,\"codgDestinoSistema\":\"CIT_15\"}],\"last\":true}", MediaType.APPLICATION_JSON));
     }
+    @Test void preReservaBloqueiaPoltronasSemRealizarCobrancaNemEmitir() throws Exception {
+        var pedido = request();
+        pedido.setRecebimento(null);
+        ((ObjectNode) pedido.getReservaRodoviario()).put("sistema", "QueroPassagem");
+        ((ObjectNode) pedido.getEmissao()).put("sistema", "QueroPassagem");
+        expectHub("reservar").andRespond(withSuccess(envelope("""
+                {"codigoFornecedor":"booking123","expiraEm":"%s",
+                 "formasPagamento":[{"metodo":"preApproved","parcelas":1,"total":22.40}]}
+                """.formatted(java.time.OffsetDateTime.now().plusMinutes(10))), MediaType.APPLICATION_JSON));
+        service.validarPreReserva(pedido);
+        var resultado = service.abrirPreReserva(pedido);
+        assertTrue(resultado.isSuccess());
+        assertEquals("booking123", resultado.getCodigoReservaTemporaria());
+        assertEquals(new java.math.BigDecimal("22.40"), resultado.getValorAtualizado());
+        server.verify();
+    }
+
     @Test void reservaCompletaUsaSomenteBearerDaAplicacaoNoManager() throws Exception {
         novoCheckout(COMPRA);
         server.expect(requestTo(MANAGER + "reservaRodoviario/findByLocalizador/123456?codgSistema=9"))
@@ -239,7 +256,10 @@ class RodoviarioReservaServiceTest {
     }
     @Test void reconciliacaoNuncaCriaCompraSeReferenciaNaoExiste() throws Exception {
         expectHub("consultar").andRespond(withStatus(HttpStatus.NOT_FOUND));
-        assertEquals(409, assertThrows(RodoviarioIntegracaoException.class, () -> service.reconciliar(request(), "USUARIO_TEST")).getStatus()); server.verify();
+        var falha = assertThrows(RodoviarioIntegracaoException.class, () -> service.reconciliar(request(), "USUARIO_TEST"));
+        assertEquals(409, falha.getStatus());
+        assertEquals("COMPRA_NAO_LOCALIZADA_POR_REFERENCIA", falha.getResposta().path("codigo").asText());
+        server.verify();
     }
     @Test void logDoRequestMostraSistemaEVinculosPorTrechoSemDadosPessoaisOuToken() throws Exception {
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(RodoviarioReservaService.class);
@@ -374,7 +394,27 @@ class RodoviarioReservaServiceTest {
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         expectManager("reservaRodoviario/detalhe/10", HttpMethod.GET).andRespond(withSuccess(detalheCancelado, MediaType.APPLICATION_JSON));
         var result = service.cancelarReserva(consulta(), "USUARIO_TEST", false);
-        assertTrue(result.isSuccess()); assertTrue(result.isStatusAtualizado()); assertEquals(2, result.getReserva().getReserva().getStatus()); server.verify();
+        assertTrue(result.isSuccess()); assertTrue(result.isStatusAtualizado()); assertEquals(2, result.getReserva().getReserva().getStatus());
+        assertEquals(Boolean.TRUE, result.getPagamentoCancelado());
+        server.verify();
+    }
+    @Test void consultaDeCanceladaIndicaPagamentoPendenteSemCancelarDeNovoNoFornecedor() throws Exception {
+        String cancelada = COMPRA.replace("\"paid\"", "\"canceled\"").replace("\"emitted\"", "\"canceled\"");
+        String detalheCancelado = DETALHE.replaceFirst("\"status\":1", "\"status\":2");
+        expectManager("reservaRodoviario/detalhe/10", HttpMethod.GET)
+                .andRespond(withSuccess(detalheCancelado, MediaType.APPLICATION_JSON));
+        expectHub("consultar").andRespond(withSuccess(envelope(cancelada), MediaType.APPLICATION_JSON));
+        expectManager("reservaRodoviario/10/statusFornecedor", HttpMethod.PUT)
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        expectManager("reservaRodoviario/detalhe/10", HttpMethod.GET)
+                .andRespond(withSuccess(detalheCancelado, MediaType.APPLICATION_JSON));
+
+        var result = service.consultarReserva(consulta(), "USUARIO_TEST");
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.isRequerConferencia());
+        assertEquals(Boolean.FALSE, result.getPagamentoCancelado());
+        server.verify();
     }
     @Test void cancelamentoParcialNaoCancelaReservaInteiraNoManager() throws Exception {
         expectManager("reservaRodoviario/detalhe/10", HttpMethod.GET).andRespond(withSuccess(DETALHE, MediaType.APPLICATION_JSON));
@@ -432,6 +472,23 @@ class RodoviarioReservaServiceTest {
         assertFalse(result.isRequerConferencia());
         server.verify();
     }
+    @Test void precoAlteradoNoAppLiberaPoltronasSemSolicitarRecebimentoOuEmitir() throws Exception {
+        var req = request();
+        req.getDadosManager().getValores().setValorTotalMkp(new java.math.BigDecimal("20.00"));
+        req.getRecebimento().setValorPagamento(20.00);
+        expectHub("consultar").andRespond(withStatus(HttpStatus.NOT_FOUND));
+        reservarBooking();
+        expectHub("cancelarreserva").andExpect(jsonPath("$.codigoReserva").value("booking-1"))
+                .andRespond(withSuccess(envelope("true"), MediaType.APPLICATION_JSON));
+
+        var result = service.reservar(req, "USUARIO_TEST", true);
+
+        assertFalse(result.isSuccess());
+        assertFalse(result.isRequerConferencia());
+        assertEquals("PRECO_ALTERADO", result.getCodigo());
+        assertEquals(new java.math.BigDecimal("22.40"), result.getValorAtualizado());
+        server.verify();
+    }
     @Test void detalheComOutroRecebimentoExigeConferencia() throws Exception {
         novoCheckout(COMPRA);
         semReserva();
@@ -446,6 +503,22 @@ class RodoviarioReservaServiceTest {
         assertFalse(result.isSuccess());
         assertTrue(result.isRequerConferencia());
         assertEquals(10, result.getReserva().getReserva().getCodgReservaRodoviario());
+        server.verify();
+    }
+    @Test void pagamentoRecusadoLiberaPoltronasSemTentarEmitir() throws Exception {
+        expectHub("consultar").andRespond(withStatus(HttpStatus.NOT_FOUND));
+        reservarBooking();
+        expectRecebimento().andRespond(withSuccess("""
+                {"codgRecebimento":500,"status":5,"valrRecebimento":22.40}
+                """, MediaType.APPLICATION_JSON));
+        expectHub("cancelarreserva").andExpect(jsonPath("$.codigoReserva").value("booking-1"))
+                .andRespond(withSuccess(envelope("true"), MediaType.APPLICATION_JSON));
+
+        var result = service.reservar(request(), "USUARIO_TEST", true);
+
+        assertFalse(result.isSuccess());
+        assertFalse(result.isRequerConferencia());
+        assertEquals("PAGAMENTO_RECUSADO", result.getCodigo());
         server.verify();
     }
     @Test void recebimentoSemConfirmacaoImpedeCheckoutEExigeConferencia() throws Exception {

@@ -63,11 +63,14 @@ final class MobileCarroTaxa {
     }
 
     static void validar(JsonNode pedido, MobileSessions.Session sessao) {
-        BigDecimal declarada = pedido.path("valorTaxaExtraBrl").decimalValue();
+        JsonNode taxaInformada = pedido.path("valorTaxaExtraBrl");
+        if (pedido.hasNonNull("valorTaxaExtraBrl") && !taxaInformada.isNumber()) throw invalida();
+        BigDecimal declarada = taxaInformada.decimalValue();
+        if (declarada.signum() < 0) throw invalida();
         JsonNode reserva = pedido.path("reservaCarro");
         Cotacao cotacao;
         synchronized (sessao.taxasCarro) { cotacao = sessao.taxasCarro.get(reserva.path("token").asText()); }
-        if (cotacao == null && !pedido.hasNonNull("valorTaxaExtraBrl")) return;
+        if (cotacao == null && declarada.signum() == 0) return;
         if (cotacao == null || !cotacao.expira().isAfter(Instant.now())) {
             throw new MobileFailure(409, "COTACAO_CARRO_EXPIRADA");
         }

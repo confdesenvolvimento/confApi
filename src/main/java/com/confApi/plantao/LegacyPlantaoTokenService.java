@@ -1,6 +1,8 @@
 package com.confApi.plantao;
 
 import com.confApi.authv2.V2;
+import com.confApi.endPoints.usuario.UsuarioApi;
+import com.confApi.mobile.CservicePlantaoValidation;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -19,27 +21,34 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
-/** Fluxo legado autenticado. Reiniciar a instância invalida os desafios, sem liberar validação global. */
+/** Desafios autenticados do Plantão para os canais atendidos pelo CService. */
 @Service
 public class LegacyPlantaoTokenService {
     private static final int MAX_PENDING = 10_000;
     private final RestTemplate http;
     private final String base;
     private final LegacyPlantaoTokenDecoder decoder;
+    private final UsuarioApi usuarios;
+    private final CservicePlantaoValidation appValidation;
     private final byte[] hmacKey = new byte[32];
     private final Map<String, Challenge> pending = new ConcurrentHashMap<>();
     private final Map<String, Window> limits = new HashMap<>();
     private final Object lock = new Object();
 
     public LegacyPlantaoTokenService(RestTemplateBuilder builder, @Value("${cservices-url:}") String base,
-            LegacyPlantaoTokenDecoder decoder) {
+            LegacyPlantaoTokenDecoder decoder, UsuarioApi usuarios, CservicePlantaoValidation appValidation) {
         this.http = builder.setConnectTimeout(Duration.ofSeconds(3)).setReadTimeout(Duration.ofSeconds(8)).build();
-        this.base = base; this.decoder = decoder; new SecureRandom().nextBytes(hmacKey);
+        this.base = base;
+        this.decoder = decoder;
+        this.usuarios = usuarios;
+        this.appValidation = appValidation;
+        new SecureRandom().nextBytes(hmacKey);
     }
 
     public PlantaoTokenResponse gerar(PlantaoTokenRequest request) {
         String owner = caller();
-        if (V2.enabled() || owner == null || request == null || !validIdentity(request.login(), request.canal())
+        if (owner == null || request == null || !validIdentity(request.login(), request.canal())
+                || (V2.enabled() && !"APP".equals(request.canal()))
                 || request.reference() == null || !request.reference().matches("[A-Za-z0-9_-]{32,128}")) return failure();
         String login = request.login().trim();
         String key = login.toLowerCase(Locale.ROOT) + "|" + request.canal();
@@ -50,7 +59,7 @@ public class LegacyPlantaoTokenService {
             limits.values().removeIf(w -> !w.expires.isAfter(now));
             for (Challenge c : pending.values()) {
                 if (c.owner.equals(owner) && c.login.equals(login) && c.channel.equals(request.canal())
-                        && c.reference.equals(request.reference())) return c.digest == null ? failure() : response(c);
+                        && c.reference.equals(request.reference())) return c.ready() ? response(c) : failure();
             }
             Window window = limits.get(key);
             if (pending.size() >= MAX_PENDING || (window == null && limits.size() >= MAX_PENDING)
@@ -62,10 +71,17 @@ public class LegacyPlantaoTokenService {
             pending.put(challenge.id, challenge);
         }
         try {
-            String code = decoder.decode(generate(login, challenge.channel));
+            boolean app = "APP".equals(challenge.channel);
+            String appKey = app ? appKey(login) : null;
+            byte[] expected = app ? null : digest(challenge.id, decoder.decode(generate(login, challenge.channel)));
+            if (app && appKey == null) {
+                pending.remove(challenge.id, challenge);
+                return failure();
+            }
             synchronized (lock) {
                 if (pending.get(challenge.id) != challenge || !challenge.expires.isAfter(now())) return failure();
-                challenge.digest = digest(challenge.id, code);
+                challenge.appKey = appKey;
+                challenge.digest = expected;
                 return response(challenge);
             }
         } catch (RuntimeException unavailable) {
@@ -75,50 +91,78 @@ public class LegacyPlantaoTokenService {
 
     public PlantaoTokenResponse validar(PlantaoTokenValidationRequest request) {
         String owner = caller();
-        if (V2.enabled() || owner == null || request == null || request.challengeId() == null) return failure();
+        if (owner == null || request == null || request.challengeId() == null
+                || (V2.enabled() && !"APP".equals(request.canal()))) return failure();
         Challenge c = pending.get(request.challengeId());
         if (c == null) return failure();
         synchronized (c) {
-            if (pending.get(c.id) != c || c.digest == null || !c.expires.isAfter(now()) || !c.owner.equals(owner)
+            if (pending.get(c.id) != c || !c.ready() || !c.expires.isAfter(now()) || !c.owner.equals(owner)
                     || !c.login.equals(request.login() == null ? null : request.login().trim())
                     || !c.channel.equals(request.canal()) || !c.reference.equals(request.reference())) return failure();
             if (++c.attempts > 3) { pending.remove(c.id, c); return failure(); }
-            if (request.token() == null || !request.token().matches("[0-9]{4}")
-                    || !MessageDigest.isEqual(c.digest, digest(c.id, request.token()))) {
+            String code = request.token();
+            if (code == null || !code.matches("[0-9]{4}")) {
+                if (c.attempts >= 3) pending.remove(c.id, c);
+                return failure();
+            }
+            if (c.appKey != null) {
+                try {
+                    if (consumeApp(c.login, c.appKey, code) && pending.remove(c.id, c)) return confirmed(c);
+                } catch (RuntimeException unavailable) {
+                    // O consumo pode ter sido concluído mesmo quando a resposta não chegou.
+                    pending.remove(c.id, c);
+                }
+                if (c.attempts >= 3) pending.remove(c.id, c);
+                return failure();
+            }
+            if (!MessageDigest.isEqual(c.digest, digest(c.id, code))) {
                 if (c.attempts >= 3) pending.remove(c.id, c);
                 return failure();
             }
             // Consome antes do efeito externo. Retorno incerto não permite reenviar a validação.
             if (!pending.remove(c.id, c)) return failure();
             try {
-                return consume(c.login, c.channel, request.token())
-                        ? new PlantaoTokenResponse(true, null, "Confirmação concluída.", c.id, c.reference, null) : failure();
+                return consume(c.login, c.channel, code) ? confirmed(c) : failure();
             } catch (RuntimeException unavailable) { return failure(); }
         }
     }
 
+    protected String appKey(String login) {
+        var user = usuarios.consultaUsuarioByLogin(login);
+        if (user == null || !login.equalsIgnoreCase(user.getLoginUsuario()) || !Integer.valueOf(1).equals(user.getStatus())) return null;
+        String key = user.getIdToken();
+        return key == null || key.isBlank() || key.length() > 100 ? null : key.strip();
+    }
+
+    protected boolean consumeApp(String login, String key, String code) {
+        return appValidation.consume(login, key, code);
+    }
+
     protected String generate(String login, String channel) {
-        ResponseEntity<JsonNode> result = http.exchange(uri("api", "token", "gerartoken", key(channel), login),
+        ResponseEntity<JsonNode> result = http.exchange(uri("api", "token", "gerartoken", "0003PLANTAO", login),
                 HttpMethod.GET, new HttpEntity<>(headers()), JsonNode.class);
         if (!result.getStatusCode().is2xxSuccessful() || result.getBody() == null) throw new IllegalStateException();
         return result.getBody().path("valor").asText(null);
     }
     protected boolean consume(String login, String channel, String code) {
-        ResponseEntity<String> result = http.exchange(uri("api", "token", "validar", Integer.valueOf(code).toString(), key(channel)),
+        ResponseEntity<String> result = http.exchange(uri("api", "token", "validar", Integer.valueOf(code).toString(), "0003PLANTAO"),
                 HttpMethod.POST, new HttpEntity<>(Map.of("usuarioLoginAcesso", login), headers()), String.class);
         return result.getStatusCode() == HttpStatus.OK && "Token válido".equals(result.getBody());
     }
     protected Instant now() { return Instant.now(); }
     protected String caller() {
         var auth = SecurityContextHolder.getContext().getAuthentication();
-        return auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken)
-                && auth.getName() != null && !auth.getName().isBlank() ? auth.getName() : null;
+        if (auth == null || !auth.isAuthenticated() || auth instanceof AnonymousAuthenticationToken) return null;
+        if (V2.enabled()) {
+            return auth.getPrincipal() instanceof V2.Actor actor && actor.scopes().contains("legacy:token")
+                    ? "v2:" + actor.id() : null;
+        }
+        return auth.getName() == null || auth.getName().isBlank() ? null : "legacy:" + auth.getName();
     }
     private java.net.URI uri(String... parts) {
         return UriComponentsBuilder.fromHttpUrl(base).pathSegment(parts).build().encode().toUri();
     }
     private HttpHeaders headers() { var h = new HttpHeaders(); h.setContentType(MediaType.APPLICATION_JSON); h.setAccept(List.of(MediaType.APPLICATION_JSON, MediaType.TEXT_PLAIN)); return h; }
-    private static String key(String channel) { return "EMAIL".equals(channel) ? "0003PLANTAO" : "0004PLANTAO"; }
     private static boolean validIdentity(String login, String channel) {
         return login != null && !login.trim().isEmpty() && login.length() <= 128
                 && login.chars().noneMatch(Character::isISOControl) && ("APP".equals(channel) || "EMAIL".equals(channel));
@@ -129,13 +173,17 @@ public class LegacyPlantaoTokenService {
         } catch (Exception impossible) { throw new IllegalStateException(impossible); }
     }
     private static PlantaoTokenResponse response(Challenge c) { return new PlantaoTokenResponse(true, null, "Confirme a solicitação de plantão.", c.id, c.reference, c.expires.toString()); }
+    private static PlantaoTokenResponse confirmed(Challenge c) { return new PlantaoTokenResponse(true, null, "Confirmação concluída.", c.id, c.reference, null); }
     private static PlantaoTokenResponse failure() { return PlantaoTokenResponse.falha("Código inválido ou serviço de plantão indisponível."); }
     private static final class Challenge {
         final String id, owner, login, channel, reference; final Instant expires;
-        volatile byte[] digest; int attempts;
+        volatile byte[] digest;
+        volatile String appKey;
+        int attempts;
         Challenge(String id, String owner, String login, String channel, String reference, Instant expires) {
             this.id=id; this.owner=owner; this.login=login; this.channel=channel; this.reference=reference; this.expires=expires;
         }
+        boolean ready() { return digest != null || appKey != null; }
     }
     private record Window(Instant expires, int count) { }
 }

@@ -43,16 +43,36 @@ class MobileProdutosTest {
             "valorTaxaExtraBrl":9.30,"recebimento":{"valorPagamento":163.55,"valorEntrada":163.55}}
            """);
         assertDoesNotThrow(() -> MobileCarroTaxa.validar(pedido, usuario));
+        var semTaxa = pedido.deepCopy();
+        semTaxa.remove("valorTaxaExtraBrl");
+        assertEquals("TAXA_EXTRA_CARRO_INVALIDA",
+                assertThrows(MobileFailure.class, () -> MobileCarroTaxa.validar(semTaxa, usuario)).code);
         assertEquals("COTACAO_CARRO_EXPIRADA", assertThrows(MobileFailure.class, () -> MobileCarroTaxa.validar(pedido, sessao())).code);
         pedido.with("recebimento").put("valorPagamento", 163.54);
         assertEquals("TOTAL_CARRO_DIVERGENTE", assertThrows(MobileFailure.class, () -> MobileCarroTaxa.validar(pedido, usuario)).code);
     }
 
+    @Test void reservaLegadaSemTaxaAceitaAdicionaisEZeroExplicito() throws Exception {
+        var usuario = sessao();
+        var pedido = (ObjectNode) ler("""
+            {"reservaCarro":{"token":"legada","itensAdicionais":[{"index":7,"quantity":2}]},
+             "recebimento":{"valorPagamento":348.18,"valorEntrada":348.18}}
+            """);
+        assertDoesNotThrow(() -> MobileCarroTaxa.validar(pedido, usuario));
+        pedido.putNull("valorTaxaExtraBrl");
+        assertDoesNotThrow(() -> MobileCarroTaxa.validar(pedido, usuario));
+        pedido.put("valorTaxaExtraBrl", 0);
+        assertDoesNotThrow(() -> MobileCarroTaxa.validar(pedido, usuario));
+        pedido.put("valorTaxaExtraBrl", "invalida");
+        assertEquals("TAXA_EXTRA_CARRO_INVALIDA", assertThrows(MobileFailure.class, () -> MobileCarroTaxa.validar(pedido, usuario)).code);
+    }
+
     @Test void somenteAsOperacoesRodoviariasDoAppEstaoHabilitadas() {
-        for (String path : new String[]{"pesquisar", "mapadeassentos", "reservar", "sincronizar", "consultarReserva", "cancelarReserva", "plano"}) {
+        for (String path : new String[]{"pesquisar", "mapadeassentos", "reservar", "sincronizar", "consultarReserva", "cancelarReserva", "plano", "preReservar", "consultarPreReserva", "pagarPreReserva"}) {
             assertDoesNotThrow(() -> MobileRoutes.require("confapi", "POST", "v1/rodoviario/" + path, null));
         }
         assertDoesNotThrow(() -> MobileRoutes.require("confapi", "GET", "v1/rodoviario/findAllReservas", null));
+        assertDoesNotThrow(() -> MobileRoutes.require("confapi", "GET", "v1/rodoviario/preReservas", null));
         assertThrows(MobileFailure.class, () -> MobileRoutes.require("confapi", "POST", "v1/rodoviario/emitir", null));
         assertThrows(MobileFailure.class, () -> MobileRoutes.require("manager", "POST", "reservaRodoviario/salvarCompleta", null));
     }

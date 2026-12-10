@@ -67,6 +67,25 @@ class CarroReservaErroFornecedorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"itensAdicionais\":null}", "{\"itensAdicionais\":[]}"})
+    void enviaListaVaziaParaAReservaSemAdicionaisDoAppAntigo(String reservaLegada) throws Exception {
+        compra.setReservaCarro(new com.fasterxml.jackson.databind.ObjectMapper()
+                .readValue(reservaLegada, ReservarCarroRequestDTO.class));
+        server.expect(requestTo(UrlConfig.URL_CONFIANCA_HUB + "api/carro/reservar"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.itensAdicionais").isArray())
+                .andExpect(jsonPath("$.itensAdicionais").isEmpty())
+                .andRespond(withSuccess("[{\"success\":true,\"tokenSession\":\"selecao\","
+                        + "\"reservaCarro\":{\"bookingID\":\"CAR123\"}}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(UrlConfig.URL_CONFIANCA_HUB + "api/carro/emitir"))
+                .andExpect(jsonPath("$.localizador").value("CAR123"))
+                .andRespond(withSuccess("[{\"success\":true,\"localizador\":\"CAR123\"}]", MediaType.APPLICATION_JSON));
+        var resultado = hub.reservar(compra.getReservaCarro());
+        assertTrue(resultado.get(0).getSuccess());
+        server.verify();
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {
         "{\"success\":false,\"reservaCarro\":null,\"error\":[{\"error\":\"STORE_CLOSED\",\"error_description\":\"%s\"}],\"returnMessage\":\"Falha na reserva\"}",
         "{\"success\":false,\"mensagem\":\"%s\"}",

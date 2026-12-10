@@ -283,7 +283,13 @@ public class MobileUpstream {
                 if (headers.containsKey("X-Usuario-Token")) throw new MobileFailure(403,"CREDENCIAL_INDIVIDUAL_INDISPONIVEL");
                 throw integrationAuthenticationFailure(credential);
             }
-            return new Response(response.statusCode(),response.headers().firstValue("Content-Type").orElse("application/octet-stream"),response.body(),publicResponseHeaders(response.headers()));
+            Map<String, String> responseHeaders = new HashMap<>(publicResponseHeaders(response.headers()));
+            if (response.statusCode() == 409 && MobileRoutes.pagamentoReserva(service, method, path)) {
+                response.headers().firstValue("X-Reserva-Operacao-Id")
+                        .filter(value -> value.matches("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"))
+                        .ifPresent(value -> responseHeaders.put("X-Reserva-Operacao-Id", value));
+            }
+            return new Response(response.statusCode(),response.headers().firstValue("Content-Type").orElse("application/octet-stream"),response.body(),Map.copyOf(responseHeaders));
         } catch(MobileFailure failure){throw failure;}catch(InterruptedException failure){Thread.currentThread().interrupt();throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL");}catch(Exception failure){throw new MobileFailure(503,"INTEGRACAO_INDISPONIVEL");}
     }
     static JsonNode sanitized(JsonNode value) {
