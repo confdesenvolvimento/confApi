@@ -64,6 +64,16 @@ public class GeradorPDFService {
         new GeradorPDFApi().envioCarroPDF(new EnvioReservaCarroPDF(modelo));
     }
 
+    public byte[] gerarPopularCarroPDF(GeradorCarroPDFModel modelo) {
+        if (modelo == null || modelo.getReservaCarroModelPDF() == null) {
+            throw new IllegalArgumentException("Informe os dados da reserva de carro para gerar o PDF.");
+        }
+        ReservaCarroModelPDF reserva = modelo.getReservaCarroModelPDF();
+        reserva.setCompanhiaCarroName(ajustarNomeLocadora(reserva.getCompanhiaCarroName()));
+        preencherLogoLocadora(reserva);
+        return new GeradorPDFApi().gerarCarroPDF(new EnvioReservaCarroPDF(modelo));
+    }
+
     public void enviarCarroPDFConfirmado(GeradorCarroPDFModel modelo) {
         ReservaCarroModelPDF reserva = modelo.getReservaCarroModelPDF();
         reserva.setCompanhiaCarroName(ajustarNomeLocadora(reserva.getCompanhiaCarroName()));

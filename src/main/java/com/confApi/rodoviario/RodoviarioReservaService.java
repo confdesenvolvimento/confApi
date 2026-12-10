@@ -4,6 +4,8 @@ import com.confApi.db.confManager.rodoviario.RodoviarioManagerClient;
 import com.confApi.db.confManager.rodoviario.dto.*;
 import com.confApi.db.confManager.recebimento.Recebimento;
 import com.confApi.hub.rodoviario.RodoviarioHubClient;
+import com.confApi.hub.telegram.TelegramService;
+import com.confApi.hub.telegram.dto.MensagemRequest;
 import com.confApi.operacao.DivergenciaOperacao;
 import com.confApi.recebimento.PagamentoRedeEmConferencia;
 import com.confApi.recebimento.RecebimentoService;
@@ -17,6 +19,7 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
@@ -42,6 +45,10 @@ public class RodoviarioReservaService {
     private final RecebimentoService recebimentoService;
     private final RodoviarioHttpClient http;
     private final Object[] locks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
+    private static final Logger LOG = LoggerFactory.getLogger(RodoviarioReservaService.class);
+
+    @Autowired
+    public TelegramService telegramService;
 
     public RodoviarioReservaOperacaoResponse reservar(RodoviarioCompraModel req, String usuario) {
         validar(req, true, false);
@@ -154,6 +161,7 @@ public class RodoviarioReservaService {
                 try {
                     totalBooking = totalNetBooking(booking.path("dados"));
                 } catch (IllegalArgumentException ex) {
+                    logErro("Erro no comprar rodoviario", ex);
                     return recusarAntesDoRecebimento(resposta, emissao, reservar,
                             "PRECO_NAO_CONFIRMADO", "O fornecedor nao confirmou o valor total da viagem. "
                                                     + "Nenhum recebimento ou emissao foi solicitado. Atualize a pesquisa.");
@@ -278,6 +286,7 @@ public class RodoviarioReservaService {
             resposta.setMensagem("Reserva rodoviaria registrada no Manager.");
             return resposta;
         } catch (RuntimeException ex) {
+            logErro("Erro no comprar rodoviario", ex);
             if (solicitandoReserva && ex instanceof RodoviarioIntegracaoException) {
                 var erro = (RodoviarioIntegracaoException) ex;
                 if (erro.getStatus() >= 400 && erro.getStatus() < 500
@@ -378,6 +387,7 @@ public class RodoviarioReservaService {
         try {
             return hub.post(consultar, consulta);
         } catch (RodoviarioIntegracaoException ex) {
+            logErro("Erro no recuperar rodoviario", ex);
             if (ex.getStatus() == 404) return null;
             throw ex;
         }
@@ -390,6 +400,7 @@ public class RodoviarioReservaService {
             return manager.trocar("reservaRodoviario/findByLocalizador/" + localizador, HttpMethod.GET,
                     null, filtros, usuario, ReservaRodoviarioDetalheDTO.class, false);
         } catch (RodoviarioIntegracaoException ex) {
+            logErro("Erro no por localizadora rodoviario", ex);
             if (ex.getStatus() == 404) return null;
             throw ex;
         }
@@ -405,6 +416,7 @@ public class RodoviarioReservaService {
             resposta.setMensagem("Reserva consultada no Manager e no fornecedor.");
             return resposta;
         } catch (RuntimeException ex) {
+            logErro("Erro no consultar reserva rodoviario", ex);
             registrarErro(resposta, ex);
             return parcial(resposta, "Reserva carregada do Manager; nao foi possivel concluir a sincronizacao com o fornecedor.");
         }
@@ -446,6 +458,7 @@ public class RodoviarioReservaService {
             resposta.setMensagem("Cancelamento confirmado no fornecedor, na reserva e no recebimento.");
             return resposta;
         } catch (RuntimeException ex) {
+            logErro("Erro no cancelar reserva rodoviario", ex);
             registrarErro(resposta, ex);
             return parcial(resposta, "Cancelamento nao confirmado. Consulte a compra antes de repetir.");
         }
@@ -645,5 +658,19 @@ public class RodoviarioReservaService {
 
     private void exigir(boolean ok, int status, String motivo) {
         if (!ok) throw RodoviarioIntegracaoException.falha(status, "CONFAPI", "REQUEST_INVALIDO", motivo, false);
+    }
+
+    private void logErro(String mensagem, Exception e) {
+        MensagemRequest msg = new MensagemRequest(mensagem + ": " + e.getMessage());
+        msg.setMetodo(Thread.currentThread().getStackTrace()[2].getMethodName());
+        msg.setClasse(this.getClass().getSimpleName());
+        msg.setProjeto("CONFAPI");
+
+        try {
+            telegramService.enviarLogDeErros(msg);
+        } catch (RuntimeException falhaDoAlerta) {
+            LOG.warn("{} tipo={} tipoFalhaNotificacao={}", mensagem, e.getClass().getSimpleName(),
+                    falhaDoAlerta.getClass().getSimpleName());
+        }
     }
 }

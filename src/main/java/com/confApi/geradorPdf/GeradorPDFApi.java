@@ -118,6 +118,35 @@ public class GeradorPDFApi extends AbstractTransactionServiceApi implements Seri
         }
     }
 
+    public byte[] gerarCarroPDF(EnvioReservaCarroPDF modelo) {
+        if (modelo == null || modelo.getReservaCarroModelPDF() == null) {
+            throw new IllegalArgumentException("Informe os dados da reserva de carro para gerar o PDF.");
+        }
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.APPLICATION_PDF));
+        headers.setBearerAuth(aereoAuth.token().getToken());
+
+        String url = UrlConfig.URL_CONFIANCA_EMAIL.replaceAll("/+$", "")
+                     + "/mail/gerar-pdf-reserva-carro";
+        ResponseEntity<byte[]> resposta = aereoHttp.exchange(
+                url,
+                HttpMethod.POST,
+                new HttpEntity<>(modelo, headers),
+                byte[].class);
+
+        byte[] pdfBytes = resposta.getBody();
+        if (!resposta.getStatusCode().is2xxSuccessful()
+            || pdfBytes == null || pdfBytes.length < 5
+            || pdfBytes[0] != '%' || pdfBytes[1] != 'P'
+            || pdfBytes[2] != 'D' || pdfBytes[3] != 'F'
+            || pdfBytes[4] != '-') {
+            throw new RestClientException("O serviço não retornou um PDF válido da reserva de carro.");
+        }
+        return pdfBytes;
+    }
+
     public void envioCarroPDF(EnvioReservaCarroPDF envioReservaCarroPDF) {
         try { envioCarroPDFConfirmado(envioReservaCarroPDF); }
         catch (HttpClientErrorException ignored) { /* Compatibilidade com o envio legado. */ }
