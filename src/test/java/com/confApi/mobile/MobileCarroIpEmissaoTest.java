@@ -53,6 +53,29 @@ class MobileCarroIpEmissaoTest {
         assertEquals(42, sent.path("usuario").path("codgUsuario").asInt());
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "confapi,v1/carro/reservar", "confapi,v1/seguro/comprar", "confapi,v1/hoteis/efetuarReserva",
+            "manager,recebimento/Omnibees", "manager,recebimento/Hero"
+    })
+    void preservaApenasReferenciasDaConferenciaDaTentativaOriginal(String service, String path) throws Exception {
+        String body = "{\"codigo\":\"PAGAMENTO_REDE_EM_CONFERENCIA\",\"codgRecebimento\":500,\"tid\":\"TID-123\","
+                + "\"numeroCartao\":\"fixture\",\"mensagem\":\"dados internos\"}";
+        String operacao = "7a9577bf-7d43-480a-9a0b-cc9ac63ebd72";
+        when(upstream.forward(eq(service), eq(path), isNull(), eq("POST"), any(), any()))
+                .thenReturn(new MobileUpstream.Response(409, "application/json",
+                        new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), Map.of("X-Reserva-Operacao-Id", operacao)));
+        mvc.perform(post("/api/mobile/services/" + service + "/" + path).header("Authorization", access)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"reservaCarro\":{\"token\":\"selecao\"}}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.codigo").value("PAGAMENTO_REDE_EM_CONFERENCIA"))
+                .andExpect(jsonPath("$.mensagem").value(com.confApi.recebimento.PagamentoRedeEmConferencia.MENSAGEM))
+                .andExpect(jsonPath("$.codgRecebimento").value(500))
+                .andExpect(jsonPath("$.tid").value("TID-123"))
+                .andExpect(jsonPath("$.operacaoId").value(operacao))
+                .andExpect(jsonPath("$.numeroCartao").doesNotExist());
+    }
+
     @Test void ipDoAppECabecalhosNaoSubstituemOrigemDaConexao() throws Exception {
         when(upstream.forward(eq("confapi"), eq("v1/carro/reservar"), isNull(), eq("POST"), any(), any()))
                 .thenReturn(new MobileUpstream.Response(200, "application/json", new ByteArrayInputStream("{}".getBytes(StandardCharsets.UTF_8))));

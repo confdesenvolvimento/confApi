@@ -30,9 +30,9 @@ class PlantaoPortalSecurityTest {
         @Bean MobileSessionFilter mobileSessionFilter(){return new MobileSessionFilter();}
         @Bean MobileChatDelegations delegations(){return new MobileChatDelegations();}
         @Bean PlantaoTokenService v2(){return mock(PlantaoTokenService.class);}
-        @Bean LegacyPlantaoTokenService legacy(){return new LegacyPlantaoTokenService(new org.springframework.boot.web.client.RestTemplateBuilder(),"https://unused.example.test",new LegacyPlantaoTokenDecoder("synthetic")) {
-            @Override protected String generate(String login,String channel){return "0007";}
-            @Override protected boolean consume(String login,String channel,String code){return true;}
+        @Bean LegacyPlantaoTokenService legacy(){return new LegacyPlantaoTokenService(new org.springframework.boot.web.client.RestTemplateBuilder(),"https://unused.example.test",new LegacyPlantaoTokenDecoder("synthetic"),null,null) {
+            @Override protected String appKey(String login){return "0004PERFIL";}
+            @Override protected boolean consumeApp(String login,String key,String code){return "0007".equals(code);}
         };}
     }
     AnnotationConfigWebApplicationContext context;MockMvc mvc;
@@ -71,5 +71,15 @@ class PlantaoPortalSecurityTest {
         when(v2.gerar(request,"Bearer v2")).thenReturn(PlantaoTokenResponse.falha("indisponivel"));
         assertEquals(400,new PlantaoTokenController(v2,legacy).gerar(request,"Bearer v2").getStatusCodeValue());
         verifyNoInteractions(legacy);
+    }
+
+    @Test void controllerUsaCserviceParaAppMesmoComV2Ligado() {
+        System.setProperty("AUTH_V2_ENABLED","true");
+        var v2=mock(PlantaoTokenService.class);
+        var cservice=mock(LegacyPlantaoTokenService.class);
+        var request=new PlantaoTokenRequest("alice","APP",null,"r".repeat(43));
+        when(cservice.gerar(request)).thenReturn(PlantaoTokenResponse.falha("indisponivel"));
+        assertEquals(400,new PlantaoTokenController(v2,cservice).gerar(request,"Bearer v2").getStatusCodeValue());
+        verifyNoInteractions(v2);
     }
 }

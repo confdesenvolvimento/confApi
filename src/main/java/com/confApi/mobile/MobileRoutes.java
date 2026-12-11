@@ -30,10 +30,12 @@ final class MobileRoutes {
             "POST v2/aereo/(?:emitir/(?:true|false)|cancelarReservaRequest)",
             "GET v1/hoteis/(?:cidades|pesquisas/[^/]+)",
             "POST v1/hoteis/(?:pesquisar|pesquisas(?:/[^/]+/(?:cancelar|conteudo))?|efetuarReserva|carregarReserva|cancelaHotel)",
+            "POST v1/hoteis/[1-9][0-9]{0,9}/plano",
             "POST v1/carro/(?:pesquisar|selecionarCarro|reservar|consultarReserva|cancelarReserva)","GET v1/carro/findAllReservas","POST v1/carro/[1-9][0-9]{0,9}/plano",
-            "POST v1/rodoviario/(?:pesquisar|mapadeassentos|reservar|sincronizar|consultarReserva|cancelarReserva|plano)",
-            "GET v1/rodoviario/findAllReservas",
+            "POST v1/rodoviario/(?:pesquisar|mapadeassentos|reservar|sincronizar|consultarReserva|cancelarReserva|plano|preReservar|consultarPreReserva|pagarPreReserva)",
+            "GET v1/rodoviario/(?:findAllReservas|preReservas)",
             "POST v1/seguro/(?:pesquisar|comprar|carregarReservas|carregarReserva|cancelarReserva)",
+            "POST v1/seguro/[1-9][0-9]{0,9}/plano",
             "GET (?:v1/bannerapp/ativos|v1/novidade|manager/textoBase)","POST api/geradorPDF/reservaAereoApp",
             "POST v1/(?:ai/(?:stt|sttrequest|conversation/chat)|ia/assistant/field)",
             "GET v1/chat-confianca/(?:sessao/[0-9]+|departamentos(?:-opcoes)?/usuario/[0-9]+|historico/solicitante/[0-9]+|conversas/[^/]+(?:/mensagens)?|remarcacoes/(?:reservas-emitidas|[0-9]+)|anexos/[^/]+/download|notificacoes/resumo/[0-9]+)",
@@ -41,6 +43,16 @@ final class MobileRoutes {
         "cache",List.of("POST CacheAereo/(?:buscarTarifas|disponibilidadewooba|aereo/melhores-ofertas(?:/ida-volta)?|alerta-tarifa/faixa)","GET cacheHotel/oportunidades(?:/pacotes)?"),
         "cservice",List.of("POST api/token/(?:(?:mobile/)?gerartoken/[^/]+/[0-9]+|mobile/status)"),
         "email",List.of("GET sendSolicitacaoAcesso/[0-9]+"));
+    static boolean pagamentoReserva(String service, String method, String path) {
+        if (!"POST".equals(method)) return false;
+        if ("confapi".equals(service)) {
+            return Set.of("v1/carro/reservar", "v1/seguro/comprar", "v1/hoteis/efetuarReserva").contains(path);
+        }
+        return "manager".equals(service) && Set.of(
+                "recebimento/Omnibees", "recebimento/Hero", "recebimento/SEGURO",
+                "recebimento/MB", "recebimento/Mobility", "recebimento/CARRO").contains(path);
+    }
+
     static boolean orcamentoIndividual(String service, String method, String path) {
         if (!"manager".equals(service)) return false;
         return (method + " " + path).matches(

@@ -30,6 +30,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
@@ -270,6 +271,9 @@ public class AereoClientV2 {
         EmitirResponse emitirResponse = null;
         String mensagemEmissao = null;
         try {
+            if (wooba && Boolean.FALSE.equals(isLink)) {
+                normalizarFormaCartaoWooba(reservaAerea);
+            }
             EmitirRequest pedido = new EmitirRequest(reservaAerea);
             if (wooba) pedido.getAgencia().setCodgAgenciaInterno(codgAgenciaInterno);
             emitirResponse = postConfirmado(
@@ -427,6 +431,37 @@ public class AereoClientV2 {
         }
         reservaAerea.setMsg(null);
         return reservaAerea;
+    }
+
+    private static void normalizarFormaCartaoWooba(ReservaAereoModel reserva) {
+        var formaSelecionada = reserva.getFormaPagamentoSelecionada();
+        var recebimento = reserva.getRecebimento();
+        if (formaSelecionada == null || recebimento == null) {
+            return;
+        }
+
+        int codigoCartao = EnumFormaPagamento.CARTAO.getValor();
+        Integer codigoEnviado = formaSelecionada.getCodgFormaPagto();
+        if (codigoEnviado == null || codigoEnviado <= 0 || codigoEnviado == codigoCartao) {
+            return;
+        }
+
+        var cartao = recebimento.getCartaoSelecionado();
+        if (cartao == null || !StringUtils.hasText(cartao.getSiglaBandeira())
+                || !StringUtils.hasText(cartao.getNumeroCartao())
+                || !StringUtils.hasText(cartao.getCodgSegurancaCartao())
+                || !StringUtils.hasText(cartao.getTitularBandeira())
+                || !StringUtils.hasText(cartao.getValidadeCartao())) {
+            return;
+        }
+
+        // Versões do app enviam o código de recebimento da Wooba.
+        // O Hub recebe a modalidade interna de cartão e resolve a opção pela bandeira.
+        formaSelecionada.setCodgFormaPagto(codigoCartao);
+        recebimento.setCodgFormaPagamento(codigoCartao);
+        if (recebimento.getFormaDePagamento() != null) {
+            recebimento.getFormaDePagamento().setCodgFormaPagto(codigoCartao);
+        }
     }
 
     public ReservaAereoModel carregarReservaAerea(ReservaAereo reservaAerea) {

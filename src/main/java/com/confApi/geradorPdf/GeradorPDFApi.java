@@ -148,11 +148,37 @@ public class GeradorPDFApi extends AbstractTransactionServiceApi implements Seri
     }
 
     public void envioCarroPDF(EnvioReservaCarroPDF envioReservaCarroPDF) {
-        try { envioCarroPDFConfirmado(envioReservaCarroPDF); }
+        try { envioCarroPDFLegado(envioReservaCarroPDF); }
         catch (HttpClientErrorException ignored) { /* Compatibilidade com o envio legado. */ }
     }
 
+    void envioConfirmado(String caminho, Object modelo) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(aereoAuth.token().getToken());
+        ResponseEntity<String> resposta = aereoHttp.exchange(UrlConfig.URL_CONFIANCA_EMAIL + urlAPI + "/" + caminho,
+                HttpMethod.POST, new HttpEntity<>(modelo, headers), String.class);
+        try {
+            JsonNode resultados = resposta.getBody() == null ? null : new ObjectMapper().readTree(resposta.getBody());
+            if (!resposta.getStatusCode().is2xxSuccessful() || resultados == null || !resultados.isArray()
+                    || resultados.isEmpty()) throw new RestClientException("O serviço de e-mail não confirmou o envio.");
+            for (JsonNode resultado : resultados) {
+                String status = resultado.path("statusEnvio").asText();
+                if (!"Email enviado".equalsIgnoreCase(status) && !"Email enviado com sucesso".equalsIgnoreCase(status)
+                        && !"E-mail enviado com sucesso".equalsIgnoreCase(status)) {
+                    throw new RestClientException("O serviço de e-mail informou falha para um destinatário.");
+                }
+            }
+        } catch (JsonProcessingException ex) {
+            throw new RestClientException("Resposta inválida do serviço de e-mail.", ex);
+        }
+    }
+
     public void envioCarroPDFConfirmado(EnvioReservaCarroPDF envioReservaCarroPDF) {
+        envioConfirmado("sendEmailCarroPdf", envioReservaCarroPDF);
+    }
+
+    private void envioCarroPDFLegado(EnvioReservaCarroPDF envioReservaCarroPDF) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Authorization", "Bearer " + new ConfAppService().token());

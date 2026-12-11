@@ -5,27 +5,31 @@ import com.confApi.geradorPdf.GeradorPDFService;
 import com.confApi.geradorPdf.carro.GeradorCarroPDFModel;
 import com.confApi.geradorPdf.carro.PlanoViagemReservaCarroPDF;
 import com.confApi.geradorPdf.carro.ReservaCarroModelPDF;
-import com.confApi.db.confManager.usuario.dto.UsuarioConfDto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClientException;
 
 @Component
 final class MobileCarroPlano {
     private final MobileUpstream upstream;
     private final ObjectMapper mapper;
     private final GeradorPDFService pdf;
+    private final MobileReservaEmail envios;
+    private final String emailOperacao;
 
-    MobileCarroPlano(MobileUpstream upstream, ObjectMapper mapper, GeradorPDFService pdf) {
+    MobileCarroPlano(MobileUpstream upstream, ObjectMapper mapper, GeradorPDFService pdf,
+            MobileReservaEmail envios,
+            @Value("${confianca.mobile.reserva-email.carro:carros@confiancaturismo.com.br}") String emailOperacao) {
         this.upstream = upstream;
         this.mapper = mapper;
         this.pdf = pdf;
+        this.envios = envios;
+        this.emailOperacao = emailOperacao;
     }
 
     void enviar(int id, int agencia, JsonNode pedido, MobileSessions.Session sessao) {
-        String destinatario = email(pedido.path("emailPara").asText(), false);
-        String copia = email(pedido.path("emailCopia").asText(), true);
+        var evento = MobileReservaEmail.Evento.doPedido(pedido);
         boolean semValores = pedido.path("semValores").asBoolean(false);
         JsonNode detalhe = upstream.call("manager", "carroReserva/detalhe/" + id, "GET", null);
         JsonNode reserva = detalhe.path("carroReserva");
@@ -38,6 +42,12 @@ final class MobileCarroPlano {
                 : reserva.path("usuario").path("codgUsuario").asInt() == usuario;
         if (usuario <= 0 || conta.path("codgUsuario").asInt() != usuario || conta.path("status").asInt() != 1
                 || agencia <= 0 || agenciaReserva != agencia || !vinculo) throw indisponivel(403);
+
+        int status = reserva.path("statusReserva").asInt(-1);
+        if ((evento == MobileReservaEmail.Evento.CRIACAO && status != 1)
+                || (evento == MobileReservaEmail.Evento.CANCELAMENTO && status != 2)) {
+            throw new MobileFailure(409, "RESERVA_CARRO_NAO_CONFIRMADA_PARA_ENVIO");
+        }
 
         CarroReservaDetalheDTO dados;
         try { dados = mapper.convertValue(detalhe, CarroReservaDetalheDTO.class); }
@@ -54,20 +64,23 @@ final class MobileCarroPlano {
             modelo.setValorMultaCancelamento(null);
             modelo.getAdicionais().forEach(adicional -> adicional.setTotal(null));
         }
-        var ator = new UsuarioConfDto();
-        ator.setCodgUsuario(usuario);
-        ator.setNomeUsuario(conta.path("nomeCompleto").asText());
-        ator.setEmails(conta.path("email").asText());
-        ator.setAgencia(dados.getCarroReserva().getAgencia());
+        var agenciaEmail = MobileReservaEmail.agencia(upstream, agencia);
+        modelo.setAgencia(agenciaEmail);
+        var ator = MobileReservaEmail.usuario(conta, agenciaEmail);
+        String destinatario = evento.automatico() ? null : email(pedido.path("emailPara").asText(), false).toLowerCase(java.util.Locale.ROOT);
+        String copia = evento.automatico() ? null : email(pedido.path("emailCopia").asText(), true).toLowerCase(java.util.Locale.ROOT);
+        String lista = evento.automatico() ? MobileReservaEmail.enderecos(ator.getEmails(), agenciaEmail.getEmail(), emailOperacao) : null;
+        MobileReservaEmail.exigirEndereco(MobileReservaEmail.enderecos(destinatario, lista));
         var plano = new PlanoViagemReservaCarroPDF();
         plano.setEmailPara(destinatario);
         plano.setEmailCopia(copia);
         plano.setSemValores(semValores);
-        plano.setAssunto("Plano de viagem · Reserva de carro");
-        plano.setMensagem("Segue o plano de viagem da sua reserva de carro.");
-        plano.setEmailsList(copia.isEmpty() || copia.equalsIgnoreCase(destinatario) ? destinatario : destinatario + ";" + copia);
-        try { pdf.enviarCarroPDFConfirmado(new GeradorCarroPDFModel(modelo, ator, plano)); }
-        catch (RestClientException ex) { throw new MobileFailure(502, "ENVIO_PLANO_NAO_CONFIRMADO"); }
+        String localizador = reserva.path("localizadorSistema").asText(reserva.path("localizadorLocadora").asText());
+        plano.setAssunto((status == 2 ? "Cancelamento Reserva Carro - " : "Reserva Carro - ") + localizador);
+        plano.setMensagem(status == 2 ? "Informamos que a reserva de veículo foi cancelada."
+                : "Segue o plano de viagem da sua reserva de carro.");
+        plano.setEmailsList(lista);
+        envios.enviar("carro", id, evento, () -> pdf.enviarCarroPDFConfirmado(new GeradorCarroPDFModel(modelo, ator, plano)));
     }
 
     static String email(String valor, boolean opcional) {

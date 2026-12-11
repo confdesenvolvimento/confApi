@@ -38,7 +38,7 @@ class LegacyPlantaoTokenServiceTest {
         var service = new Fake(); var response = service.gerar(request(REF));
         service.owner="outro"; assertFalse(service.validar(validation(response,"0007")).success()); service.owner="portal";
         assertFalse(service.validar(new PlantaoTokenValidationRequest("bob","0007","APP",response.challengeId(),REF)).success());
-        assertFalse(service.validar(new PlantaoTokenValidationRequest("alice","0007","EMAIL",response.challengeId(),REF)).success());
+        assertFalse(service.validar(new PlantaoTokenValidationRequest("alice","0007","APP",response.challengeId(),REF)).success());
         assertFalse(service.validar(new PlantaoTokenValidationRequest("alice","0007","APP",response.challengeId(),"x".repeat(43))).success());
         service.clock=service.clock.plusSeconds(300);
         assertFalse(service.validar(validation(response,"0007")).success()); assertEquals(0,service.consumes);
@@ -70,7 +70,7 @@ class LegacyPlantaoTokenServiceTest {
     }
     @Test void transportePreservaContratoDoCserviceSemConfiarEmTelefoneDoCliente() {
         var http=new RestTemplate(); var builder=mock(RestTemplateBuilder.class,RETURNS_SELF); when(builder.build()).thenReturn(http);
-        var service=new LegacyPlantaoTokenService(builder,"https://tokens.example.test/",new LegacyPlantaoTokenDecoder("synthetic")) {
+        var service=new LegacyPlantaoTokenService(builder,"https://tokens.example.test/",new LegacyPlantaoTokenDecoder("synthetic"),null,null) {
             @Override protected String caller(){return "portal";}
         };
         var server=MockRestServiceServer.createServer(http);
@@ -95,14 +95,37 @@ class LegacyPlantaoTokenServiceTest {
         assertThrows(IllegalStateException.class,()->new LegacyPlantaoTokenDecoder("other").decode(encoded));
         for(String value:List.of("123456","","corrompido"))assertThrows(IllegalStateException.class,()->new LegacyPlantaoTokenDecoder("synthetic").decode(value));
     }
-    static PlantaoTokenRequest request(String reference){return new PlantaoTokenRequest("alice","APP",null,reference);}
-    static PlantaoTokenValidationRequest validation(PlantaoTokenResponse r,String code){return new PlantaoTokenValidationRequest("alice",code,"APP",r.challengeId(),r.reference());}
+    @Test void appUsaChaveDoPerfilSemEmitirOutroCodigo() {
+        var service = new Fake();
+        System.setProperty("AUTH_V2_ENABLED", "true");
+        var response = service.gerar(new PlantaoTokenRequest("alice","APP",null,REF));
+        assertTrue(response.success());
+        assertNull(response.token());
+        assertEquals(0, service.generates);
+        assertFalse(service.validar(new PlantaoTokenValidationRequest("bob","0007","APP",response.challengeId(),REF)).success());
+        assertEquals(0, service.consumes);
+        assertFalse(service.validar(new PlantaoTokenValidationRequest("alice","9999","APP",response.challengeId(),REF)).success());
+        var correct = new PlantaoTokenValidationRequest("alice","0007","APP",response.challengeId(),REF);
+        assertTrue(service.validar(correct).success());
+        assertFalse(service.validar(correct).success());
+        assertEquals(2, service.consumes);
+    }
+
+    static PlantaoTokenRequest request(String reference){return new PlantaoTokenRequest("alice","EMAIL",null,reference);}
+    static PlantaoTokenValidationRequest validation(PlantaoTokenResponse r,String code){return new PlantaoTokenValidationRequest("alice",code,"EMAIL",r.challengeId(),r.reference());}
     static class Fake extends LegacyPlantaoTokenService {
         Instant clock=Instant.parse("2026-11-16T12:00:00Z");String owner="portal",generated="0007",lastCode;int generates,consumes;boolean consumeResult=true;
-        Fake(){super(new RestTemplateBuilder(),"https://unused.example.test",new LegacyPlantaoTokenDecoder("synthetic"));}
+        Fake(){super(new RestTemplateBuilder(),"https://unused.example.test",new LegacyPlantaoTokenDecoder("synthetic"),null,null);}
         @Override protected Instant now(){return clock;}
         @Override protected String caller(){return owner;}
         @Override protected String generate(String login,String channel){generates++;return generated;}
         @Override protected boolean consume(String login,String channel,String code){consumes++;lastCode=code;return consumeResult;}
+        @Override protected String appKey(String login){return "0004PERFIL";}
+        @Override protected boolean consumeApp(String login,String key,String code){
+            assertEquals("alice", login);
+            assertEquals("0004PERFIL", key);
+            consumes++;
+            return "0007".equals(code);
+        }
     }
 }

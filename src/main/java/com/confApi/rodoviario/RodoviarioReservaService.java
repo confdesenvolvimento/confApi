@@ -51,23 +51,94 @@ public class RodoviarioReservaService {
     public TelegramService telegramService;
 
     public RodoviarioReservaOperacaoResponse reservar(RodoviarioCompraModel req, String usuario) {
+        return reservar(req, usuario, false);
+    }
+
+    public RodoviarioReservaOperacaoResponse reservar(RodoviarioCompraModel req, String usuario, boolean confirmarPreco) {
         validar(req, true, false);
         synchronized (lock(req)) {
-            return comprar(req, usuario, true, false);
+            return comprar(req, usuario, true, false, confirmarPreco);
         }
     }
 
     public RodoviarioReservaOperacaoResponse emitir(RodoviarioCompraModel req, String usuario) {
         validar(req, false, false);
         synchronized (lock(req)) {
-            return comprar(req, usuario, false, false);
+            return comprar(req, usuario, false, false, false);
         }
     }
 
     public RodoviarioReservaOperacaoResponse reconciliar(RodoviarioCompraModel req, String usuario) {
         validar(req, false, true);
         synchronized (lock(req)) {
-            return comprar(req, usuario, false, true);
+            return comprar(req, usuario, false, true, false);
+        }
+    }
+
+    public void validarPreReserva(RodoviarioCompraModel req) {
+        validar(req, true, true);
+        exigir(req.getReservaRodoviario() != null && req.getReservaRodoviario().isObject()
+                && req.getRecebimento() == null
+                && "QueroPassagem".equals(req.getReservaRodoviario().path("sistema").asText())
+                && "QueroPassagem".equals(req.getEmissao().path("sistema").asText())
+                && "preApproved".equals(req.getEmissao().path("pagamento").path("metodo").asText())
+                && req.getEmissao().path("pagamento").path("parcelas").asInt() == 1,
+                400, "Informe os dados da pré-reserva rodoviária.");
+    }
+
+    public RodoviarioReservaOperacaoResponse abrirPreReserva(RodoviarioCompraModel req) {
+        var resposta = new RodoviarioReservaOperacaoResponse();
+        var booking = hub.post(RodoviarioHubClient.Operacao.reservar, req.getReservaRodoviario());
+        JsonNode dados = booking.path("dados");
+        String codigo = dados.path("codigoFornecedor").asText();
+        exigir(codigo.matches("[A-Za-z0-9_-]{1,255}"), 502, "Booking retornado sem identificador válido.");
+        ObjectNode emissao = req.getEmissao().deepCopy();
+        emissao.put("codigoReserva", codigo);
+        try {
+            if (!java.time.OffsetDateTime.parse(dados.path("expiraEm").asText()).toInstant()
+                    .isAfter(java.time.Instant.now())) {
+                throw new IllegalArgumentException("Booking expirado.");
+            }
+            resposta.setValorAtualizado(totalNetBooking(dados));
+        } catch (IllegalArgumentException | java.time.DateTimeException ex) {
+            return encerrarSemPagamento(resposta, emissao, true, "BOOKING_INVALIDO",
+                    "O fornecedor não confirmou o preço e o prazo da reserva. Atualize a pesquisa.");
+        }
+        resposta.setSuccess(true);
+        resposta.setFornecedor(booking);
+        resposta.setCodigoReservaTemporaria(codigo);
+        return resposta;
+    }
+
+    public void validarPagamentoPreReserva(RodoviarioCompraModel req) {
+        validar(req, false, false);
+        var recebimento = req.getRecebimento();
+        var cartao = recebimento.getCartaoSelecionado();
+        if (Integer.valueOf(1).equals(recebimento.getCodgFormaPagamento())) {
+            exigir(cartao == null, 400, "O pagamento faturado não utiliza cartão.");
+        } else {
+            exigir(cartao != null && "1".equals(cartao.getQuantidadeParcelas())
+                    && cartao.getCodgBandeira() != null && cartao.getCodgBandeira().matches("[1-9][0-9]{0,8}")
+                    && cartao.getNumeroCartao() != null && cartao.getNumeroCartao().matches("[0-9]{13,19}")
+                    && cartao.getValidadeCartao() != null && cartao.getValidadeCartao().matches("(0[1-9]|1[0-2])/[0-9]{2}")
+                    && cartao.getCodgSegurancaCartao() != null && cartao.getCodgSegurancaCartao().matches("[0-9]{3,4}")
+                    && cartao.getTitularBandeira() != null && !cartao.getTitularBandeira().isBlank()
+                    && cartao.getTitularBandeira().length() <= 150, 400, "Confira os dados do cartão.");
+        }
+    }
+
+    public RodoviarioReservaOperacaoResponse pagarPreReserva(RodoviarioCompraModel req, String usuario,
+                                                             java.util.function.Consumer<Integer> guardarRecebimento) {
+        synchronized (lock(req)) {
+            return comprar(req, usuario, false, false, true, null, guardarRecebimento);
+        }
+    }
+
+    public RodoviarioReservaOperacaoResponse reconciliarPreReserva(RodoviarioCompraModel req, String usuario,
+                                                                  Integer idRecebimento) {
+        validar(req, false, true);
+        synchronized (lock(req)) {
+            return comprar(req, usuario, false, true, false, idRecebimento, null);
         }
     }
 
@@ -118,7 +189,14 @@ public class RodoviarioReservaService {
         valores.setValorTotalMkp(totalEsperado.setScale(2));
     }
 
-    private RodoviarioReservaOperacaoResponse comprar(RodoviarioCompraModel req, String usuario, boolean reservar, boolean somenteConsultar) {
+    private RodoviarioReservaOperacaoResponse comprar(RodoviarioCompraModel req, String usuario, boolean reservar,
+                                                      boolean somenteConsultar, boolean confirmarPreco) {
+        return comprar(req, usuario, reservar, somenteConsultar, confirmarPreco, null, null);
+    }
+
+    private RodoviarioReservaOperacaoResponse comprar(RodoviarioCompraModel req, String usuario, boolean reservar,
+                                                      boolean somenteConsultar, boolean confirmarPreco, Integer idRecebimento,
+                                                      java.util.function.Consumer<Integer> guardarRecebimento) {
         var resposta = new RodoviarioReservaOperacaoResponse();
         var dadosManager = req.getDadosManager();
         BigDecimal totalPesquisa = dadosManager.getValores().getValorTotalNet();
@@ -140,7 +218,10 @@ public class RodoviarioReservaService {
         try {
             JsonNode compra = recuperar(consulta);
             if (compra == null) {
-                exigir(!somenteConsultar, 409, "Compra nao localizada por referencia. Confira o fornecedor antes de tentar emitir novamente.");
+                if (somenteConsultar) {
+                    throw RodoviarioIntegracaoException.falha(409, "CONFAPI", "COMPRA_NAO_LOCALIZADA_POR_REFERENCIA",
+                            "Compra nao localizada por referencia. Confira o fornecedor antes de tentar emitir novamente.", true);
+                }
                 JsonNode booking;
                 if (reservar) {
                     efeito = true;
@@ -152,7 +233,20 @@ public class RodoviarioReservaService {
                     resposta.setCodigoReservaTemporaria(codigo);
                     solicitandoReserva = false;
                 } else {
-                    booking = operacaoBooking("consultarreserva", emissao, false);
+                    try {
+                        booking = operacaoBooking("consultarreserva", emissao, false);
+                    } catch (RodoviarioIntegracaoException ex) {
+                        if (!confirmarPreco || (ex.getStatus() != 404 && ex.getStatus() != 410)) throw ex;
+                        return encerrarSemPagamento(resposta, emissao, false, "BOOKING_EXPIRADO",
+                                "As poltronas não estão mais reservadas. Atualize a pesquisa.");
+                    }
+                    if (confirmarPreco) {
+                        var prazo = booking.path("dados").path("expiraEm").asText();
+                        if (!java.time.OffsetDateTime.parse(prazo).toInstant().isAfter(java.time.Instant.now())) {
+                            return encerrarSemPagamento(resposta, emissao, false, "BOOKING_EXPIRADO",
+                                    "O prazo para pagar a reserva expirou. Atualize a pesquisa.");
+                        }
+                    }
                     exigir(emissao.path("codigoReserva").asText().equals(
                                     booking.path("dados").path("codigoFornecedor").asText()),
                             502, "Consulta do Hub retornou outro booking.");
@@ -161,14 +255,19 @@ public class RodoviarioReservaService {
                 try {
                     totalBooking = totalNetBooking(booking.path("dados"));
                 } catch (IllegalArgumentException ex) {
-                    logErro("Erro no comprar rodoviario", ex);
-                    return recusarAntesDoRecebimento(resposta, emissao, reservar,
+                    return encerrarSemPagamento(resposta, emissao, reservar,
                             "PRECO_NAO_CONFIRMADO", "O fornecedor nao confirmou o valor total da viagem. "
                                                     + "Nenhum recebimento ou emissao foi solicitado. Atualize a pesquisa.");
                 }
                 log.info("Rodoviario preco booking requestId={} totalPesquisa={} totalBookingNet={}",
                         MDC.get(RodoviarioRequestLoggingFilter.REQUEST_ID), totalPesquisa, totalBooking);
                 if (totalBooking.compareTo(totalPesquisa) != 0) {
+                    if (confirmarPreco) {
+                        encerrarSemPagamento(resposta, emissao, reservar, "PRECO_ALTERADO",
+                                "O preço da viagem mudou. Confira o novo valor antes de confirmar o pagamento.");
+                        if (!resposta.isRequerConferencia()) resposta.setValorAtualizado(totalBooking);
+                        return resposta;
+                    }
                     log.info("Rodoviario adotando preco do fornecedor requestId={} totalPesquisa={} totalAplicado={}",
                             MDC.get(RodoviarioRequestLoggingFilter.REQUEST_ID), totalPesquisa, totalBooking);
                 }
@@ -193,8 +292,15 @@ public class RodoviarioReservaService {
                 } catch (PagamentoRedeEmConferencia ex) {
                     log.warn("Rodoviario recebimento em conferencia requestId={} codgRecebimento={}",
                             MDC.get(RodoviarioRequestLoggingFilter.REQUEST_ID), ex.resposta().codgRecebimento());
+                    if (guardarRecebimento != null && ex.resposta().codgRecebimento() != null) {
+                        guardarRecebimento.accept(ex.resposta().codgRecebimento());
+                    }
                     resposta.setCodigo(PagamentoRedeEmConferencia.CODIGO);
                     return parcial(resposta, PagamentoRedeEmConferencia.MENSAGEM);
+                }
+                if (recebimentoCriado != null && Integer.valueOf(5).equals(recebimentoCriado.getStatus())) {
+                    return encerrarSemPagamento(resposta, emissao, reservar, "PAGAMENTO_RECUSADO",
+                            "Pagamento recusado. Confira os dados ou escolha outra forma de pagamento.");
                 }
                 exigir(recebimentoCriado != null
                        && recebimentoCriado.getCodgRecebimento() != null
@@ -214,6 +320,7 @@ public class RodoviarioReservaService {
                             502, "O recebimento faturado retornou um TID inesperado.");
                 }
                 req.getRecebimento().setCodgRecebimento(recebimentoCriado.getCodgRecebimento());
+                if (guardarRecebimento != null) guardarRecebimento.accept(recebimentoCriado.getCodgRecebimento());
                 efeito = true;
                 var checkout = hub.post(RodoviarioHubClient.Operacao.emitir, emissao);
                 resposta.setFornecedor(checkout);
@@ -228,6 +335,15 @@ public class RodoviarioReservaService {
             acessandoManager = true;
             var existente = porLocalizador(codigo, req.getDadosManager().getReserva().getCodgSistema(), usuario);
             if (existente == null) {
+                if (recebimentoCriado == null && idRecebimento != null) {
+                    var recebido = http.trocar(RodoviarioHttpClient.Servico.MANAGER, "recebimento/id/" + idRecebimento,
+                            HttpMethod.GET, null, null, usuario, Recebimento.class, false);
+                    if (recebido != null && idRecebimento.equals(recebido.getCodgRecebimento())
+                            && Integer.valueOf(1).equals(recebido.getStatus())
+                            && recebido.getValrRecebimento() != null && Double.isFinite(recebido.getValrRecebimento())) {
+                        recebimentoCriado = recebido;
+                    }
+                }
                 if (recebimentoCriado == null) {
                     return parcial(resposta, "Compra localizada no fornecedor, mas não há recebimento identificado "
                                              + "para vinculá-la. Concilie a cobrança antes de gravar a reserva.");
@@ -345,7 +461,7 @@ public class RodoviarioReservaService {
         return total;
     }
 
-    private RodoviarioReservaOperacaoResponse recusarAntesDoRecebimento(
+    private RodoviarioReservaOperacaoResponse encerrarSemPagamento(
             RodoviarioReservaOperacaoResponse resposta, ObjectNode emissao,
             boolean bookingCriado, String codigo, String mensagem) {
         if (bookingCriado) {
@@ -412,12 +528,17 @@ public class RodoviarioReservaService {
             resposta.setFornecedor(hub.post(consultar, consultaSalva(req, resposta.getReserva())));
             conferirCompra(resposta);
             sincronizar(resposta, usuario, "Cancelamento confirmado na consulta do fornecedor.");
+            registrarSituacaoPagamentoCancelado(resposta);
+            if (Boolean.FALSE.equals(resposta.getPagamentoCancelado())) {
+                return parcial(resposta, "Reserva cancelada. O cancelamento do pagamento ainda está em conferência.");
+            }
             resposta.setSuccess(true);
             resposta.setMensagem("Reserva consultada no Manager e no fornecedor.");
             return resposta;
         } catch (RuntimeException ex) {
             logErro("Erro no consultar reserva rodoviario", ex);
             registrarErro(resposta, ex);
+            registrarSituacaoPagamentoCancelado(resposta);
             return parcial(resposta, "Reserva carregada do Manager; nao foi possivel concluir a sincronizacao com o fornecedor.");
         }
     }
@@ -449,8 +570,8 @@ public class RodoviarioReservaService {
                 return parcial(resposta, "Cancelamento parcial ou pendente no fornecedor. "
                                          + "A reserva e o recebimento exigem conferencia.");
             }
-            if (!Integer.valueOf(2).equals(resposta.getReserva().getReserva().getStatus())
-                || !recebimentosCancelados(resposta.getReserva())) {
+            registrarSituacaoPagamentoCancelado(resposta);
+            if (!Boolean.TRUE.equals(resposta.getPagamentoCancelado())) {
                 return parcial(resposta, "O fornecedor confirmou o cancelamento, mas o Manager "
                                          + "não confirmou o cancelamento integral do recebimento.");
             }
@@ -460,6 +581,7 @@ public class RodoviarioReservaService {
         } catch (RuntimeException ex) {
             logErro("Erro no cancelar reserva rodoviario", ex);
             registrarErro(resposta, ex);
+            registrarSituacaoPagamentoCancelado(resposta);
             return parcial(resposta, "Cancelamento nao confirmado. Consulte a compra antes de repetir.");
         }
     }
@@ -500,6 +622,13 @@ public class RodoviarioReservaService {
         return true;
     }
 
+    private void registrarSituacaoPagamentoCancelado(RodoviarioReservaOperacaoResponse resposta) {
+        var detalhe = resposta.getReserva();
+        if (Integer.valueOf(2).equals(detalhe.getReserva().getStatus())) {
+            resposta.setPagamentoCancelado(recebimentosCancelados(detalhe));
+        }
+    }
+
     private void sincronizar(RodoviarioReservaOperacaoResponse r, String usuario, String motivo) {
         sincronizar(r, usuario, motivo, false);
     }
@@ -531,7 +660,9 @@ public class RodoviarioReservaService {
             }
             manager.trocar("reservaRodoviario/" + detalhe.getReserva().getCodgReservaRodoviario() + "/statusFornecedor",
                     HttpMethod.PUT, request, null, usuario, JsonNode.class, true);
-            r.setReserva(manager.detalhe(detalhe.getReserva().getCodgReservaRodoviario(), usuario));
+            var atualizado = manager.detalhe(detalhe.getReserva().getCodgReservaRodoviario(), usuario);
+            exigir(atualizado != null && atualizado.getReserva() != null, 502, "Detalhe atualizado do Manager indisponível.");
+            r.setReserva(atualizado);
             r.setStatusAtualizado(!Integer.valueOf(status).equals(atual));
         }
         r.setMergeExecutado(true);

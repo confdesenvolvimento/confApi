@@ -1,5 +1,6 @@
 package com.confApi.mobile;
 
+import com.confApi.recebimento.PagamentoRedeEmConferencia;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.http.*;
@@ -19,8 +20,35 @@ public class MobileApi {
     @org.springframework.beans.factory.annotation.Autowired
     private MobileCarroPlano carroPlano;
     @org.springframework.beans.factory.annotation.Autowired
+    private MobileHotelPlano hotelPlano;
+    @org.springframework.beans.factory.annotation.Autowired
+    private MobileSeguroPlano seguroPlano;
+    @org.springframework.beans.factory.annotation.Autowired
     private MobileRodoviario rodoviario;
     public MobileApi(MobileSessions sessions,MobileUpstream upstream,MobileChatDelegations delegations){this.sessions=sessions;this.upstream=upstream;this.delegations=delegations;}
+
+    private static ObjectNode conferenciaPagamento(MobileUpstream.Response response, byte[] bytes) {
+        if (bytes.length > 8192 || !response.contentType().toLowerCase(Locale.ROOT).contains("application/json")) return null;
+        try {
+            JsonNode original = MobileUpstream.JSON.readTree(bytes);
+            if (original == null || !PagamentoRedeEmConferencia.CODIGO.equals(original.path("codigo").asText())) return null;
+            ObjectNode resultado = MobileUpstream.JSON.createObjectNode();
+            resultado.put("codigo", PagamentoRedeEmConferencia.CODIGO);
+            resultado.put("mensagem", PagamentoRedeEmConferencia.MENSAGEM);
+            JsonNode id = original.path("codgRecebimento");
+            if (id.isIntegralNumber() && id.canConvertToInt() && id.intValue() > 0) resultado.put("codgRecebimento", id.intValue());
+            String tid = original.path("tid").textValue();
+            if (tid != null && tid.matches("[A-Za-z0-9_-]{1,80}")) resultado.put("tid", tid);
+            String operacao = response.headers().get("X-Reserva-Operacao-Id");
+            if (operacao != null && operacao.matches("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")) {
+                resultado.put("operacaoId", operacao);
+            }
+            return resultado;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     @GetMapping("/config") public JsonNode config(HttpServletRequest request){sessions.limit("config:"+request.getRemoteAddr(),120,60);return upstream.publicProperties();}
     @PostMapping("/identificar") public Object identify(@RequestBody JsonNode body,HttpServletRequest request){return sessions.start(body.path("login").asText(),null,body.path("deviceId").asText(),request.getRemoteAddr(),body.get("publicJwk"));}
     @PostMapping("/entrar") public Object login(@RequestBody JsonNode body,HttpServletRequest request){return sessions.start(body.path("login").asText(),body.path("password").asText(),body.path("deviceId").asText(),request.getRemoteAddr(),body.get("publicJwk"));}
@@ -107,6 +135,18 @@ public class MobileApi {
                 var fixed=MobileUpstream.JSON.createObjectNode();fixed.put("usuarioLogin",upstream.settings.secret("cservice-login"));fixed.put("usuarioSenha",upstream.settings.secret("cservice-password"));fixed.put("usuarioLoginAcesso",session.login);body=MobileUpstream.JSON.writeValueAsBytes(fixed);
             }
         }
+        if ("confapi".equals(service) && "POST".equals(method)
+                && path.matches("v1/(?:hoteis|seguro)/[1-9][0-9]{0,9}/plano")) {
+            String id = path.split("/")[2];
+            if (request.getQueryString() != null || !MobileUpstream.codigoPositivo(id) || body.length == 0) {
+                throw new MobileFailure(400, "DADOS_INVALIDOS");
+            }
+            var pedido = MobileUpstream.JSON.readTree(body);
+            if (pedido == null || !pedido.isObject()) throw new MobileFailure(400, "DADOS_INVALIDOS");
+            if (path.startsWith("v1/hoteis/")) hotelPlano.enviar(Integer.parseInt(id), pedido, session);
+            else seguroPlano.enviar(Integer.parseInt(id), pedido, session);
+            return ResponseEntity.noContent().build();
+        }
         if ("confapi".equals(service) && "POST".equals(method) && path.matches("v1/carro/[1-9][0-9]{0,9}/plano")) {
             String agencia = request.getHeader("X-Agencia-Id");
             if (request.getQueryString() != null || !MobileUpstream.codigoPositivo(agencia)
@@ -161,6 +201,12 @@ public class MobileApi {
         if(response.status()<200||response.status()>=300) {
             int status=response.status();if(!Set.of(400,401,403,404,405,409,422,429,503).contains(status))status=502;
             byte[] error;try(var stream=response.body()){error=stream.readNBytes(65_537);}
+            if (status == 409 && MobileRoutes.pagamentoReserva(service, method, path)) {
+                ObjectNode conferencia = conferenciaPagamento(response, error);
+                if (conferencia != null) {
+                    return ResponseEntity.status(status).body(conferencia);
+                }
+            }
             return ResponseEntity.status(status).body(upstream.publicError(status,response.contentType(),error));
         }
         var outgoing=ResponseEntity.status(response.status());

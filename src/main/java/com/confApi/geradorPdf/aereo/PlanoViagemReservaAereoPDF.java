@@ -26,7 +26,7 @@ public class PlanoViagemReservaAereoPDF implements Serializable {
                 ? geradorAereoPDF.getMensagem()
                 : "Segue o plano de viagem para o Localizador " + geradorAereoPDF.getReservaLocalizaodr();
         this.emailPara = geradorAereoPDF.getEmails();
-        this.emailCopia = null;
+        this.emailCopia = geradorAereoPDF.getEmailCopia();
         this.receberCopiaEmail = false;
         this.semValores = Boolean.TRUE.equals(geradorAereoPDF.getSemValores());
     }

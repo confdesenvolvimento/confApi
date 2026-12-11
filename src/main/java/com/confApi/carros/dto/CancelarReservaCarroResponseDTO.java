@@ -13,4 +13,6 @@ public class CancelarReservaCarroResponseDTO {
     private Object returnMessage;
     private Boolean success;
     private Boolean pagamentoCancelado;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Boolean fornecedorConfirmou;
 }

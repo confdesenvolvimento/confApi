@@ -22,6 +22,7 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import com.confApi.operacao.DivergenciaOperacao;
@@ -311,8 +312,10 @@ public class CarroReservaService {
         } catch (Exception e) {
             logErro("Erro no cancelar reserva carro", e);
             if (fornecedorConfirmou) {
-                return erroCancelamento("O fornecedor confirmou o cancelamento, mas não foi possível atualizar "
+                var pendente = erroCancelamento("O fornecedor confirmou o cancelamento, mas não foi possível atualizar "
                         + "a reserva no sistema. Consulte a reserva para sincronizar o status.");
+                pendente.get(0).setFornecedorConfirmou(true);
+                return pendente;
             }
             return erroCancelamento("O cancelamento do carro não foi confirmado. Consulte a reserva antes de repetir.");
         }
@@ -443,13 +446,19 @@ public class CarroReservaService {
                         || reservaBanco.getRecebimentos() != null && reservaBanco.getRecebimentos().stream()
                                 .anyMatch(r -> r != null && Integer.valueOf(1).equals(r.getStatus())));
             if (statusDiferente || pagamentoPendente) {
-                atualizarStatusReservaNoManager(
-                        detalheBanco.getCodgReservaCarro(),
-                        fornecedorDTO
-                );
-
-                detalheBanco =
-                        buscarReservaDetalheNoManager(detalheBanco.getCodgReservaCarro());
+                try {
+                    atualizarStatusReservaNoManager(detalheBanco.getCodgReservaCarro(), fornecedorDTO);
+                    var atualizado = buscarReservaDetalheNoManager(detalheBanco.getCodgReservaCarro());
+                    if (atualizado != null && atualizado.getCarroReserva() != null) {
+                        detalheBanco = atualizado;
+                    } else if (canceladaNoFornecedor) {
+                        return CarroReservaOperacaoResponseDTO.sucesso(detalheBanco, fornecedorDTO, false, false);
+                    }
+                } catch (RestClientException ex) {
+                    if (!canceladaNoFornecedor) throw ex;
+                    logErro("Cancelamento confirmado no fornecedor, sincronização do carro pendente", ex);
+                    return CarroReservaOperacaoResponseDTO.sucesso(detalheBanco, fornecedorDTO, false, false);
+                }
             }
 
             /*

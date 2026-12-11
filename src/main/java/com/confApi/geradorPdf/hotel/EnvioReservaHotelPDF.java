@@ -15,4 +15,10 @@ public class EnvioReservaHotelPDF {
         this.planoViagemReservaHotelPDF = geradorHotelPDFModel.getPlanoViagemReservaHotelPDF();
 
     }
+
+    public EnvioReservaHotelPDF(ReservaHotelModelPDF reserva, UsuarioConfDto usuario, PlanoViagemReservaHotelPDF plano) {
+        this.reservaHotelModelPDF = reserva;
+        this.usuarioConfDto = usuario;
+        this.planoViagemReservaHotelPDF = plano;
+    }
 }

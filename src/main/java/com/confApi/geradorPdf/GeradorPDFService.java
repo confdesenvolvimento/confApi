@@ -54,6 +54,10 @@ public class GeradorPDFService {
         new GeradorPDFApi().envioHotelPDF(new EnvioReservaHotelPDF(modelo));
     }
 
+    public void enviarHotelPDFConfirmado(EnvioReservaHotelPDF modelo) {
+        new GeradorPDFApi().envioConfirmado("sendEmailReservaHotelPDF", modelo);
+    }
+
     public void popularCarroPDF(GeradorCarroPDFModel modelo) {
         if (modelo == null || modelo.getReservaCarroModelPDF() == null) {
             return;
@@ -142,6 +146,10 @@ public class GeradorPDFService {
                       + " conforme solicitado.");
         }
         new GeradorPDFApi().envioSeguroPDF(new EnvioReservaSeguroPDF(modelo));
+    }
+
+    public void enviarSeguroPDFConfirmado(GeradorSeguroPDFModel modelo) {
+        new GeradorPDFApi().envioConfirmado("sendEmailSeguroPdf", new EnvioReservaSeguroPDF(modelo));
     }
 
     public void popularRodoviarioPDF(GeradorRodoviarioPDFModel modelo) {

@@ -9,6 +9,7 @@ public class GeradorAereoPDF {
     private Integer agenciaCodg;
     private String reservaLocalizaodr;
     private String emails;
+    private String emailCopia;
     private Boolean semValores;
     private String assunto;
     private String mensagem;
