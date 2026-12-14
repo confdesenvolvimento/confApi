@@ -65,6 +65,7 @@ public class SegurosService {
         SeguroReservaDTO dto = new SeguroReservaDTO();
 
         dto.setCodgReservaSeguro(reserva.getCodgReservaSeguro());
+        dto.setCodgPacoteVinculado(reserva.getCodgPacoteVinculado());
         dto.setLocalizador(reserva.getLocalizador());
         dto.setStatus(reserva.getStatus());
         dto.setStatusPagamentoCliente(reserva.getStatusPagamentoCliente());
@@ -128,8 +129,13 @@ public class SegurosService {
         return seguroReservaService.findFiltro(filtroReservaSeguro);
     }
 
-    public void cancelarReserva(CancelamentoRequestDTO cancelamentoRequest){
-        seguroReservaService.cancelarReservaSeguro(cancelamentoRequest);
+    public com.confApi.endPoints.seguro.reserva.SeguroReservaAPI.PreparacaoCancelamento prepararCancelamento(
+            CancelamentoRequestDTO pedido, String tokenUsuario) {
+        return seguroReservaService.prepararCancelamento(pedido, tokenUsuario);
+    }
+
+    public void cancelarReserva(CancelamentoRequestDTO pedido, String tokenUsuario, String tentativa) {
+        seguroReservaService.cancelarReservaSeguro(pedido, tokenUsuario, tentativa);
     }
 
 

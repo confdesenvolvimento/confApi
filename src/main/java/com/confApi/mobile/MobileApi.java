@@ -175,6 +175,9 @@ public class MobileApi {
             String grant=delegations.issue(session,method,path,request.getQueryString(),body);
             try { response=upstream.forwardWithIdentity(path,request.getQueryString(),method,body,contentType,grant); }
             finally { delegations.discard(grant); }
+        } else if ("confapi".equals(service) && "POST".equals(method) && "v1/seguro/cancelarReserva".equals(path)) {
+            if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
+            response = upstream.cancelarSeguro(body, contentType, session);
         } else if (MobileRoutes.alertasProprios(service, method, path)) {
             if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
             response=upstream.forwardAlertaTarifa(path,method,body,contentType,session,

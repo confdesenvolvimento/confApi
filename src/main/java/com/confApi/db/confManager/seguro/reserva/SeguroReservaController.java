@@ -63,13 +63,15 @@ public class SeguroReservaController {
 
     @PutMapping("/cancelar/{id}")
     public ResponseEntity<Void> cancelarReserva(@RequestBody CancelamentoRequestDTO cancelamentoRequestDTO,
-                                                @PathVariable Integer id){
+            @PathVariable Integer id,
+            @RequestHeader(value = "X-Usuario-Token", required = false) String tokenUsuario,
+            @RequestHeader(value = "X-Cancelamento-Tentativa", required = false) String tentativa){
 
         if (!seguroReservaService.findById(id).isPresent()){
             return ResponseEntity.notFound().build();
         }
         cancelamentoRequestDTO.setCodgReserva(id);
-        seguroReservaService.cancelarReservaSeguro(cancelamentoRequestDTO);
+        seguroReservaService.cancelarReservaSeguro(cancelamentoRequestDTO, tokenUsuario, tentativa);
 
         return ResponseEntity.noContent().build();
     }

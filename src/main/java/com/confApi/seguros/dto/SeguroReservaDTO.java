@@ -15,6 +15,7 @@ import java.util.List;
 @Data
 public class SeguroReservaDTO implements Serializable {
     private Integer codgReservaSeguro;
+    private Integer codgPacoteVinculado;
     private String localizador;
 
     private Integer status;

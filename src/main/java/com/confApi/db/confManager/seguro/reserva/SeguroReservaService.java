@@ -44,8 +44,12 @@ public class SeguroReservaService {
         seguroReservaAPI.deleteById(id);
     }
 
-    public void cancelarReservaSeguro(CancelamentoRequestDTO dto) {
-        seguroReservaAPI.cancelarReserva(dto, dto.getCodgReserva());
+    public SeguroReservaAPI.PreparacaoCancelamento prepararCancelamento(CancelamentoRequestDTO dto, String tokenUsuario) {
+        return seguroReservaAPI.prepararCancelamento(dto, tokenUsuario);
+    }
+
+    public void cancelarReservaSeguro(CancelamentoRequestDTO dto, String tokenUsuario, String tentativa) {
+        seguroReservaAPI.cancelarReserva(dto, tokenUsuario, tentativa);
     }
 
 }

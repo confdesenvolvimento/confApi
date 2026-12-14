@@ -24,6 +24,8 @@ public class SeguroReserva {
 
 
     private Integer codgReservaSeguro;
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+    private Integer codgPacoteVinculado;
     private Usuario codgUsuarioCriacao;
     private String localizador;
     private Sistema codgSistema;

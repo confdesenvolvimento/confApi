@@ -190,30 +190,45 @@ public class  SegurosController {
     }
 
     @PostMapping("/cancelarReserva")
-    public SeguroReservaDTO cancelarReserva(@RequestBody CancelamentoRequestDTO req) {
-        List<SeguroReservaDTO> resultado;
-        try {
-            resultado = hubSeguroClient.cancelarReserva(req);
-        } catch (RuntimeException erro) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "O fornecedor não confirmou o cancelamento do seguro. Consulte a reserva original.");
+    public SeguroReservaDTO cancelarReserva(@RequestBody CancelamentoRequestDTO req,
+            @RequestHeader(value = "X-Usuario-Token", required = false) String tokenUsuario) {
+        var preparacao = service.prepararCancelamento(req, tokenUsuario);
+        if (!preparacao.jaCancelado()) {
+            List<SeguroReservaDTO> resultado;
+            try {
+                resultado = hubSeguroClient.cancelarReserva(req);
+            } catch (RuntimeException erro) {
+                throw cancelamentoEmConferencia();
+            }
+            if (resultado == null || resultado.isEmpty() || resultado.stream().anyMatch(item ->
+                    item == null || item.getLocalizador() == null || item.getLocalizador().isBlank())
+                    || resultado.stream().noneMatch(item -> req.getLocalizador().equals(item.getLocalizador()))) {
+                throw cancelamentoEmConferencia();
+            }
+            service.cancelarReserva(req, tokenUsuario, preparacao.tentativa());
         }
-        if (resultado == null || resultado.isEmpty() || resultado.stream().anyMatch(item ->
-                item == null || item.getLocalizador() == null || item.getLocalizador().isBlank())) {
-            return new SeguroReservaDTO();
-        }
         try {
-            service.cancelarReserva(req);
             SeguroReservaDTO confirmada = service.carregarReserva(req.getOperacao());
-            if (confirmada != null && Integer.valueOf(2).equals(confirmada.getStatus())) return confirmada;
+            if (confirmada != null && Integer.valueOf(2).equals(confirmada.getStatus())
+                    && req.getCodgReserva().equals(confirmada.getCodgReservaSeguro())
+                    && req.getOperacao().equals(confirmada.getLocalizador())) return confirmada;
         } catch (RuntimeException erro) {
-            // A tentativa do fornecedor já foi confirmada, portanto a baixa não deve ser repetida.
+            // A confirmação da baixa é uma consulta. O cancelamento externo já foi enviado.
         }
-        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+        throw new SeguroCancelamentoException(HttpStatus.BAD_GATEWAY, "CANCELAMENTO_NAO_CONFIRMADO",
                 "O fornecedor confirmou o cancelamento, mas o Manager não confirmou a baixa. Consulte a reserva original.");
     }
 
+    private static SeguroCancelamentoException cancelamentoEmConferencia() {
+        return new SeguroCancelamentoException(HttpStatus.CONFLICT, "CANCELAMENTO_EM_CONFERENCIA",
+                "O fornecedor ainda não confirmou o resultado. Consulte a apólice original antes de repetir.");
+    }
 
+    @ExceptionHandler(SeguroCancelamentoException.class)
+    public ResponseEntity<Map<String, Object>> erroCancelamentoSeguro(SeguroCancelamentoException erro) {
+        return ResponseEntity.status(erro.getStatus()).cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(Map.of("codigo", erro.getCodigo(), "mensagem", erro.getReason(), "status", erro.getStatus().value()));
+    }
 
     private static CoberturaSeguroDTO cobertura(
             int order,
