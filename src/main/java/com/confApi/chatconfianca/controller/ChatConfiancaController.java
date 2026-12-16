@@ -23,6 +23,7 @@ import com.confApi.chatconfianca.dto.request.EnviarMensagemRequest;
 import com.confApi.chatconfianca.dto.request.PerguntarConfiaRequest;
 import com.confApi.chatconfianca.dto.request.RegistrarLeituraRequest;
 import com.confApi.chatconfianca.dto.response.AnexoDownloadResponse;
+import com.confApi.chatconfianca.dto.response.AtendenteTransferenciaOpcao;
 import com.confApi.chatconfianca.dto.response.ChatConfiancaIaResponse;
 import com.confApi.chatconfianca.dto.response.ChatNotificacaoResumoResponse;
 import com.confApi.chatconfianca.dto.response.DepartamentoAtendimentoOpcao;
@@ -158,6 +159,16 @@ public class ChatConfiancaController {
         authorizationService.validarUsuario(authentication,
                 request == null ? null : request.getCodgUsuario());
         service.removerTagConversa(request);
+    }
+
+    @GetMapping("/conversas/{conversaId}/transferencia/atendentes")
+    public List<AtendenteTransferenciaOpcao> listarAtendentesParaTransferencia(
+            @PathVariable Long conversaId,
+            @RequestParam Integer codgUsuario,
+            @RequestParam(defaultValue = "false") boolean gestor,
+            Authentication authentication) {
+        authorizationService.validarUsuario(authentication, codgUsuario);
+        return service.listarAtendentesParaTransferencia(conversaId, codgUsuario, gestor);
     }
 
     @PostMapping("/conversas/transferir")

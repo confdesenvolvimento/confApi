@@ -51,6 +51,7 @@ import com.confApi.chatconfianca.dto.request.EnviarAnexoRequest;
 import com.confApi.chatconfianca.dto.request.EnviarMensagemRequest;
 import com.confApi.chatconfianca.dto.request.RegistrarLeituraRequest;
 import com.confApi.chatconfianca.dto.response.AnexoDownloadResponse;
+import com.confApi.chatconfianca.dto.response.AtendenteTransferenciaOpcao;
 import com.confApi.chatconfianca.dto.response.DepartamentoAtendimentoOpcao;
 import com.confApi.chatconfianca.dto.response.ChatNotificacaoResumoResponse;
 import com.confApi.chatconfianca.dto.response.SessaoChatResponse;
@@ -79,6 +80,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -208,14 +210,25 @@ public class ChatConfiancaService {
         if (departamentos == null || departamentos.isEmpty()) {
             return new ArrayList<>();
         }
-        Set<Long> idsConfiaGeral = idsDepartamentoConfiaGeral();
+        Map<Long, Departamento> cadastroPorId = configService.listarDepartamentos().stream()
+                .filter(item -> item != null && item.getId() != null)
+                .collect(Collectors.toMap(Departamento::getId, item -> item, (primeiro, repetido) -> primeiro));
         LocalDateTime agora = LocalDateTime.now(ZONA_HORARIO_ATENDIMENTO);
+        Map<Integer, Boolean> presencaPorAtendente = new HashMap<>();
+        Map<Integer, Long> cargaPorAtendente = new HashMap<>();
         return departamentos.stream()
                 .filter(Objects::nonNull)
                 .filter(item -> item.getId() != null)
-                .filter(item -> !idsConfiaGeral.contains(item.getDepartamentoId()))
+                .filter(item -> !isCadastroConfiaGeral(cadastroPorId.get(item.getDepartamentoId())))
                 .filter(item -> !Boolean.FALSE.equals(item.getAtivo()))
-                .map(item -> montarOpcaoAtendimento(item, agora))
+                .map(item -> {
+                    Departamento cadastro = cadastroPorId.get(item.getDepartamentoId());
+                    Long paiId = cadastro == null ? null : cadastro.getDepartamentoPaiId();
+                    Departamento pai = paiId == null || paiId.equals(item.getDepartamentoId())
+                            ? null : cadastroPorId.get(paiId);
+                    return montarOpcaoAtendimento(item, cadastro, pai, agora,
+                            presencaPorAtendente, cargaPorAtendente);
+                })
                 .sorted(Comparator
                         .comparing((DepartamentoAtendimentoOpcao item) -> !Boolean.TRUE.equals(item.getPermiteHumano()))
                         .thenComparing(DepartamentoAtendimentoOpcao::getNomeExibicao,
@@ -242,7 +255,11 @@ public class ChatConfiancaService {
 
     private DepartamentoAtendimentoOpcao montarOpcaoAtendimento(
             DepartamentoUnidade departamentoUnidade,
-            LocalDateTime agora) {
+            Departamento cadastro,
+            Departamento pai,
+            LocalDateTime agora,
+            Map<Integer, Boolean> presencaPorAtendente,
+            Map<Integer, Long> cargaPorAtendente) {
         boolean ativo = departamentoUnidade != null && !Boolean.FALSE.equals(departamentoUnidade.getAtivo());
         boolean dentroHorario = ativo && dentroDoHorarioAtendimento(departamentoUnidade, agora);
         List<DepartamentoAtendente> atendentes = ativo
@@ -250,13 +267,24 @@ public class ChatConfiancaService {
                 : new ArrayList<>();
         boolean possuiAtendente = !atendentes.isEmpty();
         boolean atendenteLivre = dentroHorario && atendentes.stream()
-                .anyMatch(item -> atendenteDisponivelParaDistribuicao(item, departamentoUnidade));
+                .anyMatch(item -> atendenteDisponivelParaDistribuicao(
+                        item, departamentoUnidade, presencaPorAtendente, cargaPorAtendente));
         boolean permiteHumano = dentroHorario && possuiAtendente;
         DepartamentoAtendimentoOpcao opcao = new DepartamentoAtendimentoOpcao();
         opcao.setDepartamentoUnidadeId(departamentoUnidade.getId());
         opcao.setDepartamentoId(departamentoUnidade.getDepartamentoId());
         opcao.setCodgUnidade(departamentoUnidade.getCodgUnidade());
         opcao.setNomeExibicao(nomeOpcaoDepartamento(departamentoUnidade));
+        if (cadastro != null) {
+            opcao.setIcone(cadastro.getIcone());
+            opcao.setCorHex(cadastro.getCorHex());
+        }
+        if (pai != null) {
+            opcao.setDepartamentoPaiId(pai.getId());
+            opcao.setDepartamentoPaiNome(pai.getNome());
+            opcao.setDepartamentoPaiIcone(pai.getIcone());
+            opcao.setDepartamentoPaiCorHex(pai.getCorHex());
+        }
         opcao.setMensagemAbertura(departamentoUnidade.getMensagemAbertura());
         opcao.setAtivo(ativo);
         opcao.setPossuiAtendente(possuiAtendente);
@@ -328,13 +356,16 @@ public class ChatConfiancaService {
 
     private boolean atendenteDisponivelParaDistribuicao(
             DepartamentoAtendente atendente,
-            DepartamentoUnidade departamentoUnidade) {
-        return atendente != null
-                && atendente.getCodgUsuario() != null
-                && atendenteOnlineParaDistribuicao(atendente.getCodgUsuario())
-                && !limiteAtingido(
-                        atendente.getCodgUsuario(),
-                        limiteEfetivo(atendente, departamentoUnidade));
+            DepartamentoUnidade departamentoUnidade,
+            Map<Integer, Boolean> presencaPorAtendente,
+            Map<Integer, Long> cargaPorAtendente) {
+        Integer codgAtendente = atendente.getCodgUsuario();
+        if (!presencaPorAtendente.computeIfAbsent(codgAtendente, this::atendenteOnlineParaDistribuicao)) {
+            return false;
+        }
+        Integer limite = limiteEfetivo(atendente, departamentoUnidade);
+        return limite == null
+                || cargaPorAtendente.computeIfAbsent(codgAtendente, this::contarAtendimentosAtivos) < limite;
     }
 
     private boolean possuiAtendenteHumano(DepartamentoUnidade departamentoUnidade) {
@@ -384,10 +415,13 @@ public class ChatConfiancaService {
         return configService.salvarDepartamentoUnidade(departamentoUnidade);
     }
 
+    private boolean isCadastroConfiaGeral(Departamento departamento) {
+        return departamento != null && CODIGO_DEPARTAMENTO_CONFIA_GERAL.equalsIgnoreCase(departamento.getCodigo());
+    }
+
     private Set<Long> idsDepartamentoConfiaGeral() {
         return configService.listarDepartamentos().stream()
-                .filter(Objects::nonNull)
-                .filter(item -> CODIGO_DEPARTAMENTO_CONFIA_GERAL.equalsIgnoreCase(item.getCodigo()))
+                .filter(this::isCadastroConfiaGeral)
                 .map(Departamento::getId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
@@ -1921,6 +1955,73 @@ public class ChatConfiancaService {
         registrarEvento(request.getConversaId(), "TAG_REMOVIDA", request.getCodgUsuario(), "Tag removida.");
     }
 
+    public List<AtendenteTransferenciaOpcao> listarAtendentesParaTransferencia(
+            Long conversaId, Integer codgUsuario, boolean gestor) {
+        validarObrigatorio(conversaId, "Informe a conversa.");
+        validarObrigatorio(codgUsuario, "Informe o usuario.");
+        Conversa conversa = validarAcessoTransferencia(conversaId, codgUsuario, gestor);
+        DepartamentoUnidade departamento = buscarDepartamentoTransferencia(conversa.getDepartamentoUnidadeId());
+        validarDepartamentoDaConversa(conversa, departamento);
+
+        return listarAtendentesAtivos(departamento).stream()
+                .filter(vinculo -> atendenteElegivelParaTroca(conversa, departamento, codgUsuario, vinculo))
+                .map(DepartamentoAtendente::getCodgUsuario)
+                .distinct()
+                .map(this::montarOpcaoAtendenteTransferencia)
+                .sorted(Comparator.comparing(AtendenteTransferenciaOpcao::nome, String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(AtendenteTransferenciaOpcao::codgUsuario))
+                .collect(Collectors.toList());
+    }
+
+    private Conversa validarAcessoTransferencia(Long conversaId, Integer codgUsuario, boolean gestor) {
+        Conversa conversa = buscarConversaOuFalhar(conversaId);
+        if (!aceitaMensagem(conversa.getStatus())) {
+            throw regra(409, "Conversa nao aceita transferencia.");
+        }
+
+        boolean acessoGestor = gestor && ehGestorOuAdmin(codgUsuario, conversa.getCodgUnidade());
+        if (!acessoGestor && !Objects.equals(conversa.getAtendenteResponsavelCodgUsuario(), codgUsuario)) {
+            throw regra(403, "Somente o atendente responsavel ou gestor pode transferir.");
+        }
+        return conversa;
+    }
+
+    private DepartamentoUnidade buscarDepartamentoTransferencia(Long departamentoId) {
+        validarObrigatorio(departamentoId, "Informe o departamento de destino.");
+        DepartamentoUnidade destino = manager.get(
+                "chat-confianca/persistencia/departamento-unidades/" + departamentoId,
+                DepartamentoUnidade.class
+        );
+        if (destino == null || !Boolean.TRUE.equals(destino.getAtivo())) {
+            throw regra(404, "Departamento de destino nao encontrado ou inativo.");
+        }
+        return destino;
+    }
+
+    private void validarDepartamentoDaConversa(Conversa conversa, DepartamentoUnidade departamento) {
+        if (!Objects.equals(conversa.getDepartamentoUnidadeId(), departamento.getId())
+                || conversa.getCodgUnidade() == null
+                || !Objects.equals(conversa.getCodgUnidade(), departamento.getCodgUnidade())) {
+            throw regra(409, "O departamento nao corresponde a unidade da conversa.");
+        }
+    }
+
+    private boolean atendenteElegivelParaTroca(Conversa conversa, DepartamentoUnidade departamento,
+                                                Integer codgUsuario, DepartamentoAtendente vinculo) {
+        Integer atendente = vinculo.getCodgUsuario();
+        return !Objects.equals(codgUsuario, atendente)
+                && !Objects.equals(conversa.getAtendenteResponsavelCodgUsuario(), atendente)
+                && atendenteOnlineParaDistribuicao(atendente)
+                && !limiteAtingido(atendente, limiteEfetivo(vinculo, departamento));
+    }
+
+    private AtendenteTransferenciaOpcao montarOpcaoAtendenteTransferencia(Integer codgAtendente) {
+        RefUsuario usuario = configService.buscarUsuarioReferencia(codgAtendente);
+        String nome = usuario == null || isBlank(usuario.getNomeCompleto())
+                ? "Atendente " + codgAtendente : usuario.getNomeCompleto().trim();
+        return new AtendenteTransferenciaOpcao(codgAtendente, nome);
+    }
+
     public Conversa transferirConversa(TransferirConversaRequest request) {
         validarObrigatorio(request, "Informe os dados da transferencia.");
         validarObrigatorio(request.getConversaId(), "Informe a conversa.");
@@ -1928,32 +2029,25 @@ public class ChatConfiancaService {
         validarObrigatorio(request.getDepartamentoUnidadeDestinoId(), "Informe o departamento de destino.");
         validarTextoObrigatorio(request.getMotivo(), "Informe o motivo da transferencia.");
 
-        Conversa conversa = buscarConversaOuFalhar(request.getConversaId());
-        if (!aceitaMensagem(conversa.getStatus())) {
-            throw regra(409, "Conversa nao aceita transferencia.");
-        }
-
-        boolean acessoGestor = Boolean.TRUE.equals(request.getGestor())
-                && ehGestorOuAdmin(request.getCodgUsuario(), conversa.getCodgUnidade());
-        if (!acessoGestor && !Objects.equals(conversa.getAtendenteResponsavelCodgUsuario(), request.getCodgUsuario())) {
-            throw regra(403, "Somente o atendente responsavel ou gestor pode transferir.");
-        }
-
-        DepartamentoUnidade destino = manager.get(
-                "chat-confianca/persistencia/departamento-unidades/" + request.getDepartamentoUnidadeDestinoId(),
-                DepartamentoUnidade.class
-        );
-        if (destino == null || !Boolean.TRUE.equals(destino.getAtivo())) {
-            throw regra(404, "Departamento de destino nao encontrado ou inativo.");
-        }
-        if (Objects.equals(destino.getId(), conversa.getDepartamentoUnidadeId())
+        Conversa conversa = validarAcessoTransferencia(request.getConversaId(), request.getCodgUsuario(),
+                Boolean.TRUE.equals(request.getGestor()));
+        DepartamentoUnidade destino = buscarDepartamentoTransferencia(request.getDepartamentoUnidadeDestinoId());
+        boolean mesmoDepartamento = Objects.equals(destino.getId(), conversa.getDepartamentoUnidadeId());
+        if (mesmoDepartamento
                 && Objects.equals(request.getCodgAtendenteDestino(), conversa.getAtendenteResponsavelCodgUsuario())) {
             throw regra(409, "A conversa ja esta neste destino.");
         }
         if (request.getCodgAtendenteDestino() != null) {
             DepartamentoAtendente vinculoDestino = buscarVinculoObrigatorio(destino.getId(), request.getCodgAtendenteDestino());
-            validarLimite(request.getCodgAtendenteDestino(), vinculoDestino);
-            validarStatusAtendenteDisponivel(request.getCodgAtendenteDestino());
+            if (mesmoDepartamento) {
+                validarDepartamentoDaConversa(conversa, destino);
+                if (!atendenteElegivelParaTroca(conversa, destino, request.getCodgUsuario(), vinculoDestino)) {
+                    throw regra(409, "Atendente indisponivel para receber a conversa. Atualize a lista de atendentes.");
+                }
+            } else {
+                validarLimite(request.getCodgAtendenteDestino(), vinculoDestino);
+                validarStatusAtendenteDisponivel(request.getCodgAtendenteDestino());
+            }
         }
 
         LocalDateTime agora = LocalDateTime.now();
@@ -2011,8 +2105,10 @@ public class ChatConfiancaService {
         }
 
         String destinoNome = isBlank(destino.getNomeExibicao()) ? "novo departamento" : destino.getNomeExibicao();
-        String descricaoTransferencia = "Atendimento transferido para " + destinoNome + ". Motivo: "
-                + request.getMotivo().trim();
+        String acao = mesmoDepartamento && request.getCodgAtendenteDestino() != null
+                ? "Responsavel pelo atendimento alterado na equipe " + destinoNome
+                : "Atendimento transferido para " + destinoNome;
+        String descricaoTransferencia = acao + ". Motivo: " + request.getMotivo().trim();
         persistirMensagem(conversa, request.getCodgUsuario(), descricaoTransferencia, false,
                 TipoMensagem.TRANSFERENCIA, null);
         registrarEvento(conversa.getId(), "CONVERSA_TRANSFERIDA", request.getCodgUsuario(), descricaoTransferencia);
