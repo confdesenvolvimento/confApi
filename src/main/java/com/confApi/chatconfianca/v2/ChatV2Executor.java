@@ -74,6 +74,10 @@ public class ChatV2Executor {
     }
     private ChatResponseDTO consultarTool(ChatV2Plan p,ChatConfiancaDecisaoIa d) {
         Map<String,Object> args=ChatV2Arguments.validar(p,mapper);
+        var alerta = p.isAlertaTarifaSolicitado() ? ChatAlertaTarifaIdaVolta.proposta(p) : null;
+        if (alerta != null) {
+            ChatAlertaTarifaIdaVolta.aplicarJanelaDeConsulta(alerta, args);
+        }
         Map<String,Object> result=tools.execute(p.capability().tool,args);
         String status=Objects.toString(result.get("status"),"ERROR");
         String outcome=status.equals("OK")?(p.capability()==ChatV2Capability.VOOS||p.capability()==ChatV2Capability.HOTEL?"PESQUISA_PREPARADA":"DADOS_CONSULTADOS"):
@@ -83,6 +87,17 @@ public class ChatV2Executor {
             if(outcome.equals("PESQUISA_PREPARADA"))text=mapper.writeValueAsString(result);
             else if(outcome.equals("CACHE_SEM_DADOS"))text+=" Nao ha dados no cache consultado; isso nao confirma ausencia de disponibilidade. Posso ajudar com outra data ou encaminhar ao atendimento.";
             List<ChatActionDTO> actions=result.get("actions")==null?List.of():mapper.convertValue(result.get("actions"),new TypeReference<List<ChatActionDTO>>(){});
+            if (alerta != null) {
+                var valor = mapper.valueToTree(result.get("melhorGeral")).path("total");
+                text = ChatAlertaTarifaIdaVolta.textoDaConsulta(text, status,
+                        valor.isNumber() ? valor.decimalValue() : null, alerta);
+                List<ChatActionDTO> acoesComAlerta = new java.util.ArrayList<>();
+                acoesComAlerta.add(ChatAlertaTarifaIdaVolta.acao(alerta));
+                if (alerta.adultos() == 1) {
+                    acoesComAlerta.addAll(actions);
+                }
+                actions = acoesComAlerta;
+            }
             registrarOpcoesAereas(p,args,actions,outcome);
             finish(p,d,outcome,text);
             return new ChatResponseDTO(null,text,List.of(new ToolCallDTO(p.capability().tool,result)),null,List.of(),List.of(),actions);

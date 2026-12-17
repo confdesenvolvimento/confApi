@@ -25,6 +25,11 @@ public class ChatV2Plan {
     private String assuntoHandoff;
     // Server-owned task state, never accepted from the semantic schema.
     private String pedidoOperacional;
+    private boolean alertaTarifaSolicitado;
+    private Long alertaTarifaMensagemOrigemId;
+    private java.math.BigDecimal valorAlvoAlertaTarifa;
+    private java.math.BigDecimal valorAlvoIdaAlertaTarifa;
+    private java.math.BigDecimal valorAlvoVoltaAlertaTarifa;
     private int esclarecimentosSemProgresso;
     private boolean filtroBagagemPendente;
     private List<Map<String,String>> opcoesAereas = new ArrayList<>();

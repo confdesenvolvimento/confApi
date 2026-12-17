@@ -14,7 +14,9 @@ import java.util.Set;
 public final class ChatContextoClienteContrato {
     private static final Set<String> CANAIS = Set.of("WEB", "APP");
     private static final Set<String> TELAS = Set.of("CHAT", "RESERVA_AEREA", "FATURAS", "FATURA_DETALHE");
-    private static final Set<String> CAPACIDADES = Set.of("ABRIR_RESERVA", "ABRIR_FATURA", "BAIXAR_DOCUMENTO");
+    public static final String PREPARAR_ALERTA_TARIFA_IDA_VOLTA = "PREPARAR_ALERTA_TARIFA_IDA_VOLTA";
+    private static final Set<String> CAPACIDADES = Set.of(
+            "ABRIR_RESERVA", "ABRIR_FATURA", "BAIXAR_DOCUMENTO", PREPARAR_ALERTA_TARIFA_IDA_VOLTA);
     private static final Set<String> TIPOS = Set.of("RESERVA_AEREA", "FATURA");
     private static final Set<String> PRODUTOS = Set.of("AEREO", "TERRESTRE");
     private static final Set<String> DOCUMENTOS = Set.of("FATURA_PDF", "BOLETO_PDF", "CONCILIACAO_CSV");

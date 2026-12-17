@@ -30,6 +30,13 @@ public class ChatV2SemanticClient {
         this.client=client; this.openAI=openAI; this.properties=properties; this.mapper=mapper;
     }
     public ChatV2Plan decidir(String mensagem, ChatV2Plan contexto, LocalDate hoje) throws IOException {
+
+        return decidir(mensagem, contexto, hoje, null);
+    }
+
+    public ChatV2Plan decidir(String mensagem, ChatV2Plan contexto, LocalDate hoje,
+
+                              ChatV2Capability modalidadeAlerta) throws IOException {
         String catalogo=Arrays.stream(ChatV2Capability.values()).map(c -> c.code+": "+c.description)
                 .reduce("",(a,b)->a+"\n"+b);
         Map<String,Object> contratos=new LinkedHashMap<>();
@@ -105,6 +112,17 @@ public class ChatV2SemanticClient {
             Preparar emissao/cancelamento nunca significa autorizar conclusao. Use aereo.acoes_reserva.
             Quando nao houver capacidade, use orientacao_geral e explique a limitacao numa pergunta curta.
             """+"\nHoje: "+hoje+"\nCatalogo: "+catalogo+"\nContratos dos parametros: "+mapper.writeValueAsString(contratos);
+
+        if (modalidadeAlerta != null) {
+            prompt += "\nPara este pedido use " + modalidadeAlerta.code + """
+                    . Extraia os dados da pesquisa para revisão no portal. Se a busca for somente de ida,
+                    preencha a ida e deixe os campos da volta vazios. Em ida e volta preserve as janelas separadas.
+                    'Volta até 05/01/2027' significa dataVoltaFim=2027-01-05 e dataVoltaInicio=null.
+                    Para ida entre duas datas, use dataIdaInicio e dataIdaFim.
+                    Informe adt quando a quantidade de adultos for expressa; não confunda preço com quantidade.
+                    O servidor extrai o orçamento e as metas por trecho declaradas pelo usuário. Não crie ou afirme ter gravado um alerta.
+                    """;
+        }
         Map<String,Object> ctx=new LinkedHashMap<>();
         if(contexto!=null) {
             ctx.put("intencao",contexto.getIntencao()); ctx.put("parametros",contexto.getParametros());

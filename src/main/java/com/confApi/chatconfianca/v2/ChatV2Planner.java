@@ -6,11 +6,14 @@ import com.confApi.chatconfianca.financeiro.ChatFaturasFiltros;
 import com.confApi.chatconfianca.dto.model.Conversa;
 import com.confApi.chatconfianca.dto.model.Mensagem;
 import com.confApi.chatconfianca.dto.enums.RemetenteTipo;
+import com.confApi.chatconfianca.dto.enums.StatusMensagem;
+import com.confApi.chatconfianca.dto.enums.VisibilidadeMensagem;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 import java.text.Normalizer;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,10 +31,23 @@ public class ChatV2Planner {
 
     public ChatV2Plan planejar(String mensagem, Conversa conversa, List<Mensagem> historico,
                               Integer agencia, Integer usuario) {
+        return planejar(mensagem, conversa, historico, agencia, usuario, false);
+    }
+
+    public ChatV2Plan planejar(String mensagem, Conversa conversa, List<Mensagem> historico,
+                              Integer agencia, Integer usuario, boolean suportaAlertaTarifa) {
         if(!properties.participa(agencia,usuario))return null;
         ChatV2Plan anterior=contexto(conversa,agencia,usuario);
+        boolean criarAlerta = suportaAlertaTarifa && ChatAlertaTarifaIdaVolta.desejaCriar(mensagem);
+        boolean retomarViagem = criarAlerta && ChatAlertaTarifaIdaVolta.referenciaViagemAnterior(mensagem);
+        ChatV2Plan contextoAlerta = retomarViagem && pesquisaAerea(anterior) ? anterior : null;
+        Mensagem pedidoAnterior = retomarViagem ? ultimoPedidoAereo(historico, conversa, agencia, usuario) : null;
+        String textoPlanejado = pedidoAnterior == null ? mensagem : pedidoAnterior.getConteudo() + "\n" + mensagem;
+        ChatV2Capability modalidadeAlerta = ChatAlertaTarifaIdaVolta.modalidade(textoPlanejado, contextoAlerta);
+        boolean pedidoAlerta = suportaAlertaTarifa && properties.permite(modalidadeAlerta.code)
+                && (criarAlerta || ChatAlertaTarifaIdaVolta.pedido(mensagem));
         // Consultas factuais conhecidas nao precisam de uma chamada ao modelo para escolher a ferramenta.
-        if(consultaReservasEnabled && properties.permite(ChatV2Capability.RESERVAS.code)
+        if(!pedidoAlerta && consultaReservasEnabled && properties.permite(ChatV2Capability.RESERVAS.code)
                 &&!preservarOperacaoPorLocalizador(mensagem,anterior)
                 &&(anterior==null||anterior.getIntencao()==null||!anterior.getIntencao().startsWith("hotel."))) {
             var estado=com.confApi.chatconfianca.reservas.ChatReservaConsultaContexto.recuperar(historico,
@@ -45,30 +61,42 @@ public class ChatV2Planner {
         }
         if(financeiroFaturas(anterior)&&!com.confApi.chatconfianca.financeiro.ChatFaturasContexto.permiteContinuidadeV2(historico,usuario,mapper))anterior=null;
         String t=normalizar(mensagem);
-        ChatV2Plan p=continuarHandoff(t,anterior);
-        if(p==null)p=confirmarBuscaSemBagagem(t,anterior);
-        if(p==null)p=detalharOpcaoAerea(mensagem,anterior);
-        if(p==null)p=continuarFaturas(mensagem,anterior);
-        if(p==null)p=com.confApi.chatconfianca.hotel.ChatIaHotelListaContexto.comando(mensagem,anterior);
-        if(p==null)p=com.confApi.chatconfianca.hotel.ChatIaHotelReservaContexto.escolher(mensagem,anterior);
-        if(p==null)p=com.confApi.chatconfianca.hotel.ChatIaHotelContexto.escolher(mensagem,anterior);
-        if(p==null)p=acaoPersistida(mensagem,historico,anterior);
-        if(p==null)p=completarAeroportoPendente(mensagem,anterior);
-        if(p==null)p=ajustarPeriodo(t,anterior);
+        ChatV2Plan p = pedidoAlerta ? null : continuarHandoff(t, anterior);
+        if (!pedidoAlerta) {
+            if(p==null)p=confirmarBuscaSemBagagem(t,anterior);
+            if(p==null)p=detalharOpcaoAerea(mensagem,anterior);
+            if(p==null)p=continuarFaturas(mensagem,anterior);
+            if(p==null)p=com.confApi.chatconfianca.hotel.ChatIaHotelListaContexto.comando(mensagem,anterior);
+            if(p==null)p=com.confApi.chatconfianca.hotel.ChatIaHotelReservaContexto.escolher(mensagem,anterior);
+            if(p==null)p=com.confApi.chatconfianca.hotel.ChatIaHotelContexto.escolher(mensagem,anterior);
+            if(p==null)p=acaoPersistida(mensagem,historico,anterior);
+            if(p==null)p=completarAeroportoPendente(mensagem,anterior);
+            if(p==null)p=ajustarPeriodo(t,anterior);
+        }
         if(p==null) {
-            ChatV2Capability c=identificar(t);
-            boolean continua=anterior!=null && (c==anterior.capability() || (c==null&&continuacao(t,anterior)));
+            ChatV2Capability c = pedidoAlerta ? modalidadeAlerta : identificar(t);
+            ChatV2Plan anteriorInterpretacao = pedidoAlerta ? contextoAlerta : anterior;
+            String mensagemInterpretacao = pedidoAlerta ? textoPlanejado : mensagem;
+            boolean continua = pedidoAlerta ? anteriorInterpretacao != null
+                    : anterior != null && (c == anterior.capability() || (c == null && continuacao(t, anterior)));
             if(c==null&&continua)c=anterior.capability();
             p=c==null?null:ChatV2Plan.of(c);
-            if(p!=null&&continua) { p.getParametros().putAll(anterior.getParametros()); p.setContinuar(true); p.setFonte("V2_CONTEXTO"); }
-            if(p!=null)extrairLocais(p,mensagem);
+            if(p!=null&&continua) { p.getParametros().putAll(anteriorInterpretacao.getParametros()); p.setContinuar(true); p.setFonte("V2_CONTEXTO"); }
+            if(p!=null)extrairLocais(p,mensagemInterpretacao);
             boolean precisaSemantica=p==null || p.capability().tool!=null || !comandoInequivoco(t,p);
-            if(precisaSemantica&&properties.isSemanticEnabled()) {
+            boolean temPedidoAereo = !pedidoAlerta || ChatAlertaTarifaIdaVolta.viagemAerea(mensagemInterpretacao);
+            if(precisaSemantica && properties.isSemanticEnabled() && temPedidoAereo) {
                 try {
-                    ChatV2Plan interpretado=semantic.decidir(mensagem,anterior,LocalDate.now());
-                    if(anterior==null)interpretado.setContinuar(false);
-                    completarCorrecaoDePeriodo(interpretado,anterior,t);
-                    preservarContinuacao(interpretado,anterior,t);
+                    ChatV2Plan interpretado = pedidoAlerta
+                            ? semantic.decidir(mensagemInterpretacao, anteriorInterpretacao, LocalDate.now(), c)
+                            : semantic.decidir(mensagemInterpretacao, anteriorInterpretacao, LocalDate.now());
+                    if (pedidoAlerta) {
+                        interpretado.setIntencao(c.code);
+                        interpretado.setContinuar(anteriorInterpretacao != null);
+                    }
+                    if(anteriorInterpretacao==null)interpretado.setContinuar(false);
+                    completarCorrecaoDePeriodo(interpretado,anteriorInterpretacao,t);
+                    preservarContinuacao(interpretado,anteriorInterpretacao,t);
                     p=interpretado;
                 } catch(Exception ex) {
                     if(p==null) {
@@ -143,10 +171,12 @@ public class ChatV2Planner {
         }
         if(p.capability()!=ChatV2Capability.HUMANO&&!properties.permite(p.getIntencao())) { p.setLegado(true);p.setFonte("V2_FORA_ESCOPO"); }
         // Origin may never be inferred from agency/base. Require evidence in the request or retained state.
+        String evidenciaViagem = pedidoAlerta ? textoPlanejado : mensagem;
+        String evidencia = normalizar(evidenciaViagem);
         if(p.capability()!=null && p.capability().tool!=null && p.capability()!=ChatV2Capability.HOTEL
                 && (anterior==null || !p.isContinuar())
-                && !t.matches(".*(\\bde\\b.+\\bpara\\b|saindo|origem).*")
-                && !mensagem.matches("(?s).*\\b[A-Z]{3}\\s*(?:para|-|/|>)\\s*[A-Z]{3}\\b.*")) {
+                && !evidencia.matches(".*(\\bde\\b.+\\bpara\\b|saindo|origem).*")
+                && !evidenciaViagem.matches("(?s).*\\b[A-Z]{3}\\s*(?:para|-|/|>)\\s*[A-Z]{3}\\b.*")) {
             p.getParametros().remove("origem");
         }
         restringirParametrosAoAssunto(p,mensagem);
@@ -160,6 +190,18 @@ public class ChatV2Planner {
                 && !t.matches(".*\\b(sem filtro de bagagem|ignorar bagagem|nao (?:precisa|preciso|quero) (?:de )?bagagem)\\b.*")) {
             p.setFiltroBagagemPendente(true);
             p.setPergunta("Esta pesquisa não permite filtrar bagagem incluída. Deseja consultar sem esse filtro e conferir a franquia nas regras da tarifa, ou falar com um atendente?");
+        }
+        boolean continuaAlerta = suportaAlertaTarifa && anterior != null && anterior.isAlertaTarifaSolicitado()
+                && "AGUARDANDO_DADOS".equals(anterior.getResultado()) && p.isContinuar();
+
+        if (!p.isLegado() && (p.capability() == ChatV2Capability.TARIFA_VOLTA || p.capability() == ChatV2Capability.TARIFA_IDA)
+                && (pedidoAlerta || continuaAlerta)) {
+            ChatAlertaTarifaIdaVolta.preparar(p, evidenciaViagem, pedidoAlerta ? contextoAlerta : anterior, LocalDate.now());
+            if (p.isAlertaTarifaSolicitado() && (pedidoAnterior != null || contextoAlerta != null)) {
+                p.setFonte("V2_ALERTA_CONTEXTO");
+                p.setAlertaTarifaMensagemOrigemId(pedidoAnterior != null ? pedidoAnterior.getId()
+                        : contextoAlerta.getAlertaTarifaMensagemOrigemId());
+            }
         }
         if(anterior!=null&&Objects.equals(p.getIntencao(),anterior.getIntencao())&&p.isContinuar()
                 &&Objects.equals(p.getParametros(),anterior.getParametros())) {
@@ -207,6 +249,33 @@ public class ChatV2Planner {
             return Objects.equals(agencia,p.getAgencia())&&Objects.equals(usuario,p.getUsuario())
                     && p.capability()!=null&&age>=0&&age<=Math.max(1,properties.getContextMinutes())*60_000L ? p:null;
         } catch(Exception ex) {return null;}
+    }
+
+    private Mensagem ultimoPedidoAereo(List<Mensagem> historico, Conversa conversa, Integer agencia, Integer usuario) {
+        if (historico == null || conversa == null || conversa.getId() == null
+                || !Objects.equals(conversa.getCodgAgencia(), agencia)
+                || !Objects.equals(conversa.getSolicitanteCodgUsuario(), usuario)) {
+            return null;
+        }
+        LocalDateTime agora = LocalDateTime.now();
+        LocalDateTime limite = agora.minusMinutes(Math.max(1, properties.getContextMinutes()));
+        for (int i = historico.size() - 1; i >= 0; i--) {
+            Mensagem anterior = historico.get(i);
+            if (anterior == null || !Objects.equals(anterior.getConversaId(), conversa.getId())
+                    || anterior.getRemetenteTipo() != RemetenteTipo.USUARIO
+                    || !Objects.equals(anterior.getRemetenteCodgUsuario(), usuario)
+                    || anterior.getVisibilidade() == VisibilidadeMensagem.INTERNA
+                    || anterior.getExcluidaEm() != null || anterior.getStatus() == StatusMensagem.EXCLUIDA
+                    || anterior.getConteudo() == null || anterior.getEnviadaEm() == null
+                    || anterior.getEnviadaEm().isBefore(limite) || anterior.getEnviadaEm().isAfter(agora)) {
+                continue;
+            }
+            if (ChatAlertaTarifaIdaVolta.viagemAerea(anterior.getConteudo())
+                    && !ChatAlertaTarifaIdaVolta.referenciaViagemAnterior(anterior.getConteudo())) {
+                return anterior;
+            }
+        }
+        return null;
     }
 
     static ChatV2Capability identificar(String t) {

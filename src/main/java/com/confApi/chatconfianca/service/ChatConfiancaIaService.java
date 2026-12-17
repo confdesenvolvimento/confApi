@@ -183,8 +183,17 @@ public class ChatConfiancaIaService {
         if ((operacionalSolicitado || vendasSolicitadas || ajudaSolicitada || regrasCopilotoSolicitadas
                 || com.confApi.chatconfianca.contexto.ChatContextoClienteContrato.suportaCopiloto(request.getContextoCliente()))
                 && conversa != null) validarConversaAjudaContextual(conversa);
-        ChatV2Plan planoV2 = v2Planner == null || ChatResultadoTurno.perguntaOrigem(request.getMensagem()) || operacionalSolicitado || vendasSolicitadas || ajudaSolicitada || regrasCopilotoSolicitadas ? null : v2Planner.planejar(
-                request.getMensagem(), conversa, historico, agenciaV2, request.getCodgUsuario());
+        var contextoCliente = request.getContextoCliente();
+        boolean suportaAlertaTarifa = contextoCliente != null && "WEB".equals(contextoCliente.getCanal())
+                && com.confApi.chatconfianca.contexto.ChatContextoClienteContrato.suporta(contextoCliente,
+                        com.confApi.chatconfianca.contexto.ChatContextoClienteContrato.PREPARAR_ALERTA_TARIFA_IDA_VOLTA);
+        ChatV2Plan planoV2 = null;
+        if (v2Planner != null && !ChatResultadoTurno.perguntaOrigem(request.getMensagem()) && !operacionalSolicitado
+                && !vendasSolicitadas && !ajudaSolicitada && !regrasCopilotoSolicitadas) {
+            planoV2 = suportaAlertaTarifa
+                    ? v2Planner.planejar(request.getMensagem(), conversa, historico, agenciaV2, request.getCodgUsuario(), true)
+                    : v2Planner.planejar(request.getMensagem(), conversa, historico, agenciaV2, request.getCodgUsuario());
+        }
         ChatConfiancaDecisaoIa decisao = planoV2 != null ? decisaoIaService.decidirV2(
                 planoV2, request.getMensagem(), request.getDepartamentoUnidadeId(), departamentosRoteamento,
                 codgUnidadeMemoria(sessao, conversa), baseMemoria(sessao)) : decisaoIaService.decidir(
@@ -346,7 +355,8 @@ public class ChatConfiancaIaService {
                 request.getMensagem());
         if (!isBlank(acaoSolicitada) && response.getActions().stream()
                 .filter(Objects::nonNull)
-                .anyMatch(action -> action.destino()==null && acaoSolicitada.equals(action.code()))) {
+                .anyMatch(action -> action.destino()==null && action.alertaTarifaIdaVolta() == null
+                        && acaoSolicitada.equals(action.code()))) {
             response.setAcaoSolicitada(acaoSolicitada);
         }
         boolean possuiAcaoHumana = response.getActions().stream().filter(Objects::nonNull)
@@ -575,6 +585,10 @@ public class ChatConfiancaIaService {
                 }
             }
             ChatPedidoOperacional.Orientacao pedido = ChatPedidoOperacional.avaliar(request.getMensagem());
+            if (planoV2 != null && planoV2.isAlertaTarifaSolicitado() && pedido != null
+                    && "institucional.alerta_tarifas".equals(pedido.intencao())) {
+                pedido = null;
+            }
             if (pedido == null && ChatPedidoOperacional.pedidoCondicaoComercial(request.getMensagem())) {
                 String conteudo = ChatConhecimentoComercial.vigente(request.getMensagem(), baseMemoria(sessao),
                         decisao.getMemorias(), LocalDate.now(), objectMapper);
