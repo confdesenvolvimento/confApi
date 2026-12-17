@@ -25,6 +25,8 @@ public class Recebimento implements Serializable {
 
     private Integer codgRecebimento;
     private Double valrRecebimento;
+    private Double valrBasePacote;
+    private Double valrJurosCartao;
     private String numrCartao;
     private String validadeCartao;
     private String codgSegCartao;
@@ -296,6 +298,22 @@ public class Recebimento implements Serializable {
 
     public Double getValrRecebimento() {
         return valrRecebimento;
+    }
+
+    public Double getValrBasePacote() {
+        return valrBasePacote;
+    }
+
+    public void setValrBasePacote(Double valrBasePacote) {
+        this.valrBasePacote = valrBasePacote;
+    }
+
+    public Double getValrJurosCartao() {
+        return valrJurosCartao;
+    }
+
+    public void setValrJurosCartao(Double valrJurosCartao) {
+        this.valrJurosCartao = valrJurosCartao;
     }
 
     public void setValrRecebimento(Double valrRecebimento) {

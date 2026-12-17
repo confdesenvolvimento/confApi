@@ -8,6 +8,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Service;
 import org.springframework.util.MultiValueMap;
 
+import java.util.Map;
+
 @Service
 @RequiredArgsConstructor
 public class RodoviarioManagerClient {
@@ -32,6 +34,19 @@ public class RodoviarioManagerClient {
 
     public ReservaRodoviarioDetalheDTO detalhe(Integer id, String usuario) {
         return trocar("reservaRodoviario/detalhe/" + id, HttpMethod.GET, null, null, usuario, ReservaRodoviarioDetalheDTO.class, true);
+    }
+
+    public record PreparacaoCancelamento(Integer codgReservaRodoviario, String tentativaId) {
+    }
+
+    public PreparacaoCancelamento prepararCancelamento(Integer id, String localizador, String usuario) {
+        return trocar("reservaRodoviario/" + id + "/cancelamento/preparar", HttpMethod.POST,
+                Map.of("localizador", localizador), null, usuario, PreparacaoCancelamento.class, true);
+    }
+
+    public void concluirCancelamentoParcial(Integer id, String tentativaId, String usuario) {
+        trocar("reservaRodoviario/" + id + "/cancelamento/concluir-parcial", HttpMethod.POST,
+                Map.of("tentativaId", tentativaId), null, usuario, Void.class, true);
     }
 
     public JsonNode crud(Recurso recurso, Integer id, HttpMethod metodo, Object corpo, MultiValueMap<String, String> filtros, String usuario) {

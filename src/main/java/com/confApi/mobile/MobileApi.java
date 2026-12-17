@@ -178,6 +178,9 @@ public class MobileApi {
         } else if ("confapi".equals(service) && "POST".equals(method) && "v1/seguro/cancelarReserva".equals(path)) {
             if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
             response = upstream.cancelarSeguro(body, contentType, session);
+        } else if ("confapi".equals(service) && "POST".equals(method) && "v1/carro/cancelarReserva".equals(path)) {
+            if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
+            response = upstream.cancelarCarro(body, contentType, session);
         } else if (MobileRoutes.alertasProprios(service, method, path)) {
             if (request.getQueryString() != null) throw new MobileFailure(400, "CONSULTA_INVALIDA");
             response=upstream.forwardAlertaTarifa(path,method,body,contentType,session,

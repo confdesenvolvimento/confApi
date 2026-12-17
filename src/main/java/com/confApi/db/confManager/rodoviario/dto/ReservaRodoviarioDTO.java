@@ -4,7 +4,6 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import com.fasterxml.jackson.annotation.JsonProperty;
 
 @Data
 public class ReservaRodoviarioDTO {
@@ -17,6 +16,8 @@ public class ReservaRodoviarioDTO {
     private Integer codgSistema;
     private String descMotivoCancelamento;
     private Integer codgAgencia;
+    private Integer codgPacoteVinculado;
+    private Boolean cancelamentoParcial;
     private LocalDateTime dataEmissao;
     private LocalDateTime dataCancelamento;
     private Boolean excluido;

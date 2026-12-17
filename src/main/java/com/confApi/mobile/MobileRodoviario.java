@@ -151,7 +151,15 @@ final class MobileRodoviario {
     static ResponseEntity<?> falha(RodoviarioIntegracaoException ex) {
         int status = ex.getStatus();
         if (status == 401) throw new MobileFailure(403, "CREDENCIAL_INDIVIDUAL_INDISPONIVEL");
-        if ("COMPRA_NAO_LOCALIZADA_POR_REFERENCIA".equals(ex.getResposta().path("codigo").asText())) {
+        String codigo = ex.getResposta().path("codigo").asText();
+        if (status == 409 && ("RODOVIARIO_VINCULADO_PACOTE".equals(codigo)
+                || "CANCELAMENTO_EM_CONFERENCIA".equals(codigo))) {
+            String mensagem = "RODOVIARIO_VINCULADO_PACOTE".equals(codigo)
+                    ? "Desvincule o rodoviário do pacote antes de cancelar ou estornar."
+                    : "O cancelamento rodoviário está em conferência. Consulte a reserva antes de repetir.";
+            return ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(Map.of("code", codigo, "message", mensagem));
+        }
+        if ("COMPRA_NAO_LOCALIZADA_POR_REFERENCIA".equals(codigo)) {
             return ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(Map.of(
                     "code", "COMPRA_NAO_LOCALIZADA_POR_REFERENCIA",
                     "message", "Compra ainda não localizada pelo fornecedor. Confira novamente ou consulte o suporte antes de repetir o pagamento."));

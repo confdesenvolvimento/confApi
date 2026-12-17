@@ -237,6 +237,9 @@ public class MobileUpstream {
     Response cancelarSeguro(byte[] body, String contentType, MobileSessions.Session session) {
         return forward("confapi", "v1/seguro/cancelarReserva", null, "POST", body, contentType, identidadeIndividual(session));
     }
+    Response cancelarCarro(byte[] body, String contentType, MobileSessions.Session session) {
+        return forward("confapi", "v1/carro/cancelarReserva", null, "POST", body, contentType, identidadeIndividual(session));
+    }
     Response forwardWithIdentity(String path,String query,String method,byte[] body,String contentType,String delegation) {
         if (!path.startsWith("v1/chat-confianca/")) throw new MobileFailure(404,"ROTA_INDISPONIVEL");
         return forward("confapi",path,query,method,body,contentType,Map.of(MobileChatDelegations.HEADER,delegation));

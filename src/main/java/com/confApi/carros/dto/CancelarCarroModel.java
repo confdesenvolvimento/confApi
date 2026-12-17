@@ -13,4 +13,5 @@ public class CancelarCarroModel {
     private CancelarReservaCarroRequestDTO cancelarReservaCarroRequestDTO;
     private Usuario usuario;
     private String descricaoMotivoCancelamento;
+    private Integer codgReservaCarro;
 }

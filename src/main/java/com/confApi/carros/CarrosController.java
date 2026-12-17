@@ -62,7 +62,7 @@ public class CarrosController {
                 || req.getCancelarReservaCarroRequestDTO().getIp().trim().isEmpty())) {
             req.getCancelarReservaCarroRequestDTO().setIp(request.getRemoteAddr());
         }
-        return carroReservaService.cancelarReserva(req);
+        return carroReservaService.cancelarReserva(req, request.getHeader("X-Usuario-Token"));
     }
 
     @PostMapping("/obterFormasPagamento")

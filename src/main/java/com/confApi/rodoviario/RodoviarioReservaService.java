@@ -544,28 +544,39 @@ public class RodoviarioReservaService {
     }
 
     public RodoviarioReservaOperacaoResponse cancelarReserva(RodoviarioConsultaRequest req, String usuario, boolean bilhete) {
+        if (usuario == null || usuario.isBlank()) {
+            throw RodoviarioIntegracaoException.falha(401, "CONFAPI", "TOKEN_INDIVIDUAL_OBRIGATORIO",
+                    "Entre novamente para cancelar a reserva rodoviária.", false);
+        }
         var resposta = preparar(req, usuario);
+        var reserva = resposta.getReserva().getReserva();
+        if (reserva.getCodgPacoteVinculado() != null) {
+            throw conflitoCancelamento("RODOVIARIO_VINCULADO_PACOTE");
+        }
         exigir(req.getMotivo() != null && !req.getMotivo().isBlank() && req.getMotivo().length() <= 255, 400, "Informe motivo de cancelamento com ate 255 caracteres.");
         ObjectNode consulta = consultaSalva(req, resposta.getReserva());
-        // Consultar primeiro garante que o codigo enviado pertence a reserva autorizada no Manager.
         resposta.setFornecedor(hub.post(consultar, consulta));
         conferirCompra(resposta);
-        if (bilhete) {
-            exigir(req.getConsulta().path("codigoPassageiro").isIntegralNumber(), 400, "Informe codigoPassageiro do fornecedor.");
-            long codigo = req.getConsulta().path("codigoPassageiro").asLong();
-            boolean existe = false;
-            for (var t : resposta.getFornecedor().path("dados").path("trechos"))
-                for (var p : t.path("passageiros")) existe |= p.path("codigoFornecedor").asLong(-1) == codigo;
-            exigir(existe, 400, "Passageiro nao pertence a compra.");
-        }
+
+        JsonNode compra = resposta.getFornecedor().path("dados");
+        Long codigoPassageiro = bilhete ? codigoPassageiro(req) : null;
+        JsonNode passageiro = bilhete ? passageiroDoCancelamento(compra, codigoPassageiro) : null;
+        exigir(!bilhete || passageiro != null, 400, "Passageiro não pertence à compra.");
+        boolean bilheteJaCancelado = bilhete && Integer.valueOf(2).equals(mapper.bilhete(passageiro).getStatus());
+        String tentativaId = mapper.status(compra) == 2 ? null : prepararCancelamento(reserva, usuario);
         try {
-            if (mapper.status(resposta.getFornecedor().path("dados")) != 2) {
+            if (tentativaId != null && !bilheteJaCancelado) {
                 ObjectNode cancelar = consulta.deepCopy();
-                if (bilhete) cancelar.put("codigoPassageiro", req.getConsulta().path("codigoPassageiro").asLong());
+                if (bilhete) cancelar.put("codigoPassageiro", codigoPassageiro);
                 resposta.setFornecedor(hub.post(bilhete ? cancelarbilhete : cancelarcompra, cancelar));
                 conferirCompra(resposta);
+                compra = resposta.getFornecedor().path("dados");
             }
-            sincronizar(resposta, usuario, req.getMotivo(), true);
+            if (tentativaId != null && bilhete && bilheteCanceladoParcialmente(compra, codigoPassageiro)) {
+                manager.concluirCancelamentoParcial(reserva.getCodgReservaRodoviario(), tentativaId, usuario);
+                return parcial(resposta, "Bilhete cancelado. Confira o recebimento e os demais bilhetes da reserva.");
+            }
+            sincronizar(resposta, usuario, req.getMotivo(), true, tentativaId);
             if (mapper.status(resposta.getFornecedor().path("dados")) != 2) {
                 return parcial(resposta, "Cancelamento parcial ou pendente no fornecedor. "
                                          + "A reserva e o recebimento exigem conferencia.");
@@ -586,13 +597,70 @@ public class RodoviarioReservaService {
         }
     }
 
+    private String prepararCancelamento(ReservaRodoviarioDTO reserva, String usuario) {
+        RodoviarioManagerClient.PreparacaoCancelamento preparo;
+        try {
+            preparo = manager.prepararCancelamento(reserva.getCodgReservaRodoviario(), reserva.getLocalizador(), usuario);
+        } catch (RodoviarioIntegracaoException ex) {
+            String codigo = ex.getResposta().path("codigo").asText();
+            if (ex.getStatus() == 409 && ("RODOVIARIO_VINCULADO_PACOTE".equals(codigo)
+                    || "CANCELAMENTO_EM_CONFERENCIA".equals(codigo))) {
+                throw conflitoCancelamento(codigo);
+            }
+            throw ex;
+        }
+        exigir(preparo != null && Objects.equals(reserva.getCodgReservaRodoviario(), preparo.codgReservaRodoviario())
+                && preparo.tentativaId() != null && preparo.tentativaId().matches(
+                        "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"),
+                502, "O Manager não confirmou a tentativa de cancelamento.");
+        return preparo.tentativaId();
+    }
+
+    private RodoviarioIntegracaoException conflitoCancelamento(String codigo) {
+        boolean conferencia = "CANCELAMENTO_EM_CONFERENCIA".equals(codigo);
+        String mensagem = conferencia
+                ? "O cancelamento rodoviário está em conferência. Consulte a reserva antes de repetir."
+                : "Desvincule o rodoviário do pacote antes de cancelar ou estornar.";
+        var falha = RodoviarioIntegracaoException.falha(409, "CONFAPI", codigo, mensagem, conferencia);
+        ((ObjectNode) falha.getResposta()).put("success", false).put("mensagem", mensagem);
+        return falha;
+    }
+
+    private long codigoPassageiro(RodoviarioConsultaRequest req) {
+        JsonNode codigo = req.getConsulta().path("codigoPassageiro");
+        exigir(codigo.isIntegralNumber() && codigo.canConvertToLong() && codigo.longValue() > 0,
+                400, "Informe o código do passageiro no fornecedor.");
+        return codigo.longValue();
+    }
+
+    private JsonNode passageiroDoCancelamento(JsonNode compra, long codigo) {
+        JsonNode encontrado = null;
+        for (var trecho : compra.path("trechos")) {
+            for (var passageiro : trecho.path("passageiros")) {
+                if (passageiro.path("codigoFornecedor").asLong(-1) == codigo) {
+                    exigir(encontrado == null, 409, "O código do passageiro é ambíguo na compra.");
+                    encontrado = passageiro;
+                }
+            }
+        }
+        return encontrado;
+    }
+
+    private boolean bilheteCanceladoParcialmente(JsonNode compra, long codigoPassageiro) {
+        if (!"partially_canceled".equals(compra.path("situacao").asText())) return false;
+        JsonNode passageiro = passageiroDoCancelamento(compra, codigoPassageiro);
+        return passageiro != null && Integer.valueOf(2).equals(mapper.bilhete(passageiro).getStatus());
+    }
+
     private RodoviarioReservaOperacaoResponse preparar(RodoviarioConsultaRequest req, String usuario) {
         exigir(req != null && req.getCodgReservaRodoviario() != null && req.getCodgReservaRodoviario() > 0
                && req.getConsulta() != null && req.getConsulta().isObject(), 400, "Informe codgReservaRodoviario e consulta.");
         exigir(!req.getConsulta().path("email").asText().isBlank(), 400, "Informe email da compra.");
         var resposta = new RodoviarioReservaOperacaoResponse();
         resposta.setReserva(manager.detalhe(req.getCodgReservaRodoviario(), usuario));
-        exigir(resposta.getReserva() != null && resposta.getReserva().getReserva() != null, 502, "Detalhe do Manager invalido.");
+        exigir(resposta.getReserva() != null && resposta.getReserva().getReserva() != null
+                && req.getCodgReservaRodoviario().equals(resposta.getReserva().getReserva().getCodgReservaRodoviario()),
+                502, "Detalhe do Manager invalido.");
         return resposta;
     }
 
@@ -630,10 +698,11 @@ public class RodoviarioReservaService {
     }
 
     private void sincronizar(RodoviarioReservaOperacaoResponse r, String usuario, String motivo) {
-        sincronizar(r, usuario, motivo, false);
+        sincronizar(r, usuario, motivo, false, null);
     }
 
-    private void sincronizar(RodoviarioReservaOperacaoResponse r, String usuario, String motivo, boolean cancelamentoSolicitado) {
+    private void sincronizar(RodoviarioReservaOperacaoResponse r, String usuario, String motivo,
+                             boolean cancelamentoSolicitado, String tentativaId) {
         conferirCompra(r);
         var detalhe = r.getReserva();
         var compra = r.getFornecedor().path("dados");
@@ -651,6 +720,7 @@ public class RodoviarioReservaService {
             var request = new StatusRodoviarioRequest();
             request.setStatus(status);
             request.setMotivo(motivo);
+            request.setTentativaId(status == 2 ? tentativaId : null);
             var total = compra.path("pagamento").path("total");
             if (cancelamentoSolicitado && status == 2 && detalhe.getValores() != null
                     && detalhe.getValores().getValorTotalNet() != null && total.isNumber()

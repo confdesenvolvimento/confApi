@@ -15,6 +15,9 @@ import com.confApi.hub.telegram.dto.MensagemRequest;
 import com.confApi.model.RecebimentoModel;
 import com.confApi.recebimento.PagamentoRedeEmConferencia;
 import com.confApi.recebimento.RecebimentoService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,17 +26,20 @@ import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import com.confApi.operacao.DivergenciaOperacao;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class CarroReservaService {
 
     private static final Logger LOG = LoggerFactory.getLogger(CarroReservaService.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final RestTemplate restTemplate;
 
@@ -267,21 +273,48 @@ public class CarroReservaService {
         return null;
     }
 
-    public List<CancelarReservaCarroResponseDTO> cancelarReserva(CancelarCarroModel req) {
+    public List<CancelarReservaCarroResponseDTO> cancelarReserva(CancelarCarroModel req, String tokenUsuario) {
         boolean fornecedorConfirmou = false;
         try {
             if (req == null || req.getCancelarReservaCarroRequestDTO() == null
                     || isBlank(req.getCancelarReservaCarroRequestDTO().getLocalizador())) {
                 return erroCancelamento("ERRO: Dados de cancelamento não informados.");
             }
+            if (isBlank(tokenUsuario)) {
+                return erroCancelamento("Entre novamente para cancelar a reserva de carro.");
+            }
+            var pedidoHub = req.getCancelarReservaCarroRequestDTO();
+            String sistema = pedidoHub.getSistema() != null ? pedidoHub.getSistema().getNome() : null;
+            if (!"MB".equals(sistema) && !"Mobility".equals(sistema)) {
+                return erroCancelamento("Confira o sistema da reserva de carro antes de cancelar.");
+            }
+            HttpHeaders headers = defaultHeaders(confAppService.token().getToken());
+            headers.set("X-Usuario-Token", tokenUsuario);
+            PreparacaoCancelamento preparo;
+            try {
+                preparo = prepararCancelamentoNoManager(req, headers);
+            } catch (HttpClientErrorException ex) {
+                return erroCancelamento(mensagemRecusaCancelamentoManager(ex));
+            }
+            if (preparo == null || preparo.codgReservaCarro() == null || preparo.codgReservaCarro() <= 0
+                    || (req.getCodgReservaCarro() != null && !req.getCodgReservaCarro().equals(preparo.codgReservaCarro()))) {
+                return erroCancelamento("Não foi possível confirmar a reserva antes de cancelar.");
+            }
+            if (Boolean.TRUE.equals(preparo.jaCancelado())) {
+                var cancelado = new CancelarReservaCarroResponseDTO();
+                cancelado.setSuccess(true);
+                cancelado.setPagamentoCancelado(true);
+                return List.of(cancelado);
+            }
+            if (!Boolean.FALSE.equals(preparo.jaCancelado()) || isBlank(preparo.tentativaId())) {
+                return erroCancelamento("Não foi possível confirmar a reserva antes de cancelar.");
+            }
 
             List<CancelarReservaCarroResponseDTO> resultadoHub =
-                    hubCarroClient.cancelarReserva(req.getCancelarReservaCarroRequestDTO());
+                    hubCarroClient.cancelarReserva(pedidoHub);
 
             if (resultadoHub == null || resultadoHub.isEmpty()) {
-                return erroCancelamento(
-                        "ERRO: Não foi possível cancelar a reserva no fornecedor."
-                );
+                return erroCancelamento("O fornecedor não confirmou o cancelamento da reserva. Consulte a reserva antes de repetir.");
             }
 
             boolean confirmado = true;
@@ -298,13 +331,16 @@ public class CarroReservaService {
                 }
             }
             if (!confirmado) {
-                return erroCancelamento(mensagens.isEmpty()
-                        ? "O fornecedor não confirmou o cancelamento da reserva."
-                        : String.join(" | ", mensagens));
+                if (recusaPorIpNaoInformado(resultadoHub)) {
+                    liberarCancelamentoRecusado(preparo, headers);
+                    return erroCancelamento(String.join(" | ", mensagens));
+                }
+                String detalhe = mensagens.isEmpty() ? "O fornecedor não confirmou o cancelamento da reserva." : String.join(" | ", mensagens);
+                return erroCancelamento(detalhe + " Consulte a reserva antes de repetir.");
             }
 
             fornecedorConfirmou = true;
-            boolean pagamentoCancelado = cancelarReservaNoManager(req);
+            boolean pagamentoCancelado = cancelarReservaNoManager(req, preparo, headers);
             resultadoHub.forEach(resultado -> resultado.setPagamentoCancelado(pagamentoCancelado));
 
             return resultadoHub;
@@ -321,19 +357,60 @@ public class CarroReservaService {
         }
     }
 
-    private boolean cancelarReservaNoManager(CancelarCarroModel req) {
+    private record PedidoPreparacaoCancelamento(Integer codgReservaCarro, String localizadorLocadora) { }
+
+    private record PreparacaoCancelamento(Integer codgReservaCarro, String tentativaId, Boolean jaCancelado) { }
+
+    private PreparacaoCancelamento prepararCancelamentoNoManager(CancelarCarroModel req, HttpHeaders headers) {
+        var pedido = new PedidoPreparacaoCancelamento(req.getCodgReservaCarro(), req.getCancelarReservaCarroRequestDTO().getLocalizador());
+        return restTemplate.exchange(UrlConfig.URL_CONFIANCA_MANAGER + "carroReserva/cancelamento/preparar",
+                HttpMethod.POST, new HttpEntity<>(pedido, headers), PreparacaoCancelamento.class).getBody();
+    }
+
+    private static String mensagemRecusaCancelamentoManager(HttpClientErrorException ex) {
+        if (ex.getStatusCode() == HttpStatus.UNAUTHORIZED) return "Entre novamente para cancelar a reserva de carro.";
+        if (ex.getStatusCode() == HttpStatus.FORBIDDEN) return "Sua sessão não tem acesso a esta reserva de carro.";
+        if (ex.getStatusCode() == HttpStatus.NOT_FOUND) return "A reserva de carro não foi encontrada.";
+        if (ex.getStatusCode() == HttpStatus.CONFLICT) {
+            try {
+                JsonNode corpo = JSON.readTree(ex.getResponseBodyAsString());
+                if (corpo != null) {
+                    return switch (corpo.path("codigo").asText()) {
+                        case "CARRO_VINCULADO_PACOTE" -> "Desvincule a locação do pacote antes de cancelar ou estornar.";
+                        case "CANCELAMENTO_EM_CONFERENCIA" -> "O cancelamento da locação está em conferência. Consulte a reserva antes de repetir.";
+                        case "ESTORNO_EM_CONFERENCIA" -> "A locação foi cancelada. Consulte os recebimentos para acompanhar o estorno.";
+                        default -> "Confira os dados e a situação da reserva de carro antes de cancelar.";
+                    };
+                }
+            } catch (JsonProcessingException exResposta) {
+                return "Confira os dados e a situação da reserva de carro antes de cancelar.";
+            }
+        }
+        return "Não foi possível validar o cancelamento da reserva de carro.";
+    }
+
+    private static boolean recusaPorIpNaoInformado(List<CancelarReservaCarroResponseDTO> resultados) {
+        if (resultados.size() != 1) return false;
+        var resposta = resultados.get(0);
+        if (resposta == null || !Boolean.FALSE.equals(resposta.getSuccess())
+                || resposta.getError() == null || resposta.getError().size() != 1) return false;
+        var erro = resposta.getError().get(0);
+        return erro != null && "It is mandatory to send the IP.".equals(erro.getErrorDescription());
+    }
+
+    private void liberarCancelamentoRecusado(PreparacaoCancelamento preparo, HttpHeaders headers) {
+        var pedido = Map.of("codgReservaCarro", preparo.codgReservaCarro(), "tentativaId", preparo.tentativaId());
+        restTemplate.exchange(UrlConfig.URL_CONFIANCA_MANAGER + "carroReserva/cancelamento/recusar",
+                HttpMethod.POST, new HttpEntity<>(pedido, headers), Void.class);
+    }
+
+    private boolean cancelarReservaNoManager(CancelarCarroModel req, PreparacaoCancelamento preparo, HttpHeaders headers) {
         CancelamentoCarroRequestDTO dto = new CancelamentoCarroRequestDTO();
 
-        dto.setLocalizador(req.getCancelarReservaCarroRequestDTO() != null ? req.getCancelarReservaCarroRequestDTO().getLocalizador() : null);
+        dto.setCodgReserva(preparo.codgReservaCarro());
+        dto.setTentativaId(preparo.tentativaId());
+        dto.setLocalizador(req.getCancelarReservaCarroRequestDTO().getLocalizador());
         dto.setDescricaoMotivoCancelamento(req.getDescricaoMotivoCancelamento());
-
-        if (req.getUsuario() != null) {
-            dto.setCodgUsuarioCancelamento(req.getUsuario().getCodgUsuario());
-        }
-
-        ConfAppResp token = confAppService.token();
-
-        HttpHeaders headers = defaultHeaders(token.getToken());
 
         HttpEntity<CancelamentoCarroRequestDTO> entity =
                 new HttpEntity<>(dto, headers);

@@ -25,6 +25,7 @@ public class CarroReserva {
     private Usuario usuario;
     private String localizadorSistema;
     private String localizadorLocadora;
+    private Integer codgPacoteVinculado;
     private String voucher;
     private Sistema sistema;
     private Agencia agencia;
